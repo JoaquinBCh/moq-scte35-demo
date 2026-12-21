@@ -1,0 +1,13 @@
+[submodule "deps/moq5"]
+	path = deps/moq5
+	url = https://github.com/qualabs/moq5
+	branch = feat/media-event-timeline
+[submodule "deps/moq-playa"]
+	path = deps/moq-playa
+	url = https://github.com/openmoq/moq-playa
+	branch = main
+[submodule "deps/FFmpeg"]
+	shallow = true
+	path = deps/FFmpeg
+	url = https://github.com/openmoq/FFmpeg
+	branch = feat/moq-scte35-track

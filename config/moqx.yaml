@@ -1,0 +1,35 @@
+# moqx config for the demo; scripts/relay.sh fills in the @...@ values.
+# The cache is larger than the default: with 16 MB the live streams evict
+# the ads within seconds, and a FETCH of an ad (SGAI) finds nothing.
+listeners:
+  main:
+    udp:
+      socket:
+        address: "::"
+        port: @RELAY_PORT@
+    tls:
+      insecure: false
+      cert_file: @CERT_DIR@/cert.pem
+      key_file: @CERT_DIR@/key.pem
+    endpoint: "/moq-relay"
+    moqt_versions: [22, 18, 16]
+
+service_defaults:
+  cache:
+    enabled: true
+    max_tracks: 100
+    # An ad has one group per second: 32 groups hold a 30 s ad.
+    max_groups_per_track: 32
+    max_cached_mb: 1024
+  max_subscription_buffer_kb: 51200
+
+services:
+  catch-all:
+    match:
+      - authority: {any: true}
+        path: {prefix: "/"}
+
+admin:
+  port: @RELAY_ADMIN_PORT@
+  address: "::1"
+  plaintext: true

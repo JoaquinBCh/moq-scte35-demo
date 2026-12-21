@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>MOQ SSAI · flow</title>
+  <style>
+    :root {
+      --bg: #0d1117; --panel: #161b22; --line: #30363d; --text: #e6edf3;
+      --muted: #8b949e; --accent: #2f81f7; --cue: #f0883e; --in: #3fb950;
+      --ad1: #c0392b; --ad2: #2471a3; --ad3: #1e8449; --live: #484f58;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    header {
+      display: flex; align-items: center; gap: 14px; padding: 12px 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header .sub { color: var(--muted); }
+    nav { display: flex; gap: 4px; }
+    nav a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; border: 1px solid transparent; }
+    nav a.active { color: var(--text); border-color: var(--line); background: var(--panel); }
+    .how { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--muted); display: flex; gap: 16px; align-items: center; }
+    .how p { margin: 0; flex: 1; }
+    header a { color: var(--accent); text-decoration: none; }
+    button {
+      background: #21262d; color: var(--text); border: 1px solid var(--line);
+      border-radius: 6px; padding: 7px 12px; cursor: pointer; font: inherit;
+    }
+    button:hover { border-color: var(--muted); }
+    button.primary { background: var(--cue); border-color: var(--cue); color: #fff; }
+    main { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+
+    /* ---- chain diagram ---- */
+    .chain {
+      display: grid; grid-template-columns: 1fr 70px 1fr 70px 1.4fr 70px 1fr 70px 1fr;
+      align-items: stretch;
+    }
+    .node {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; min-height: 118px;
+      transition: border-color .3s, box-shadow .3s;
+    }
+    .node h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    .node .role { color: var(--muted); font-size: 12px; }
+    .node .ns { font: 12px ui-monospace, monospace; color: var(--muted); }
+    .node.flash { border-color: var(--cue); box-shadow: 0 0 0 3px rgba(240,136,62,.25); }
+    .node.ssai { border-width: 2px; }
+    .node.ssai.ad { border-color: var(--adcolor, var(--ad1)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--adcolor, var(--ad1)) 30%, transparent); }
+    .mode {
+      display: inline-block; align-self: flex-start; font-weight: 700; font-size: 12px;
+      letter-spacing: .06em; padding: 2px 8px; border-radius: 4px; background: var(--live);
+    }
+    .mode.scheduled { background: var(--cue); }
+    .mode.ad { background: var(--adcolor, var(--ad1)); }
+    .big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .counters { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .link { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+    .link .wire { position: relative; width: 100%; height: 3px; background: var(--line); }
+    .link .wire::after {
+      content: ''; position: absolute; right: -2px; top: -5px;
+      border: 6.5px solid transparent; border-left: 9px solid var(--line); border-right: 0;
+    }
+    .link .tracks { font: 11px ui-monospace, monospace; color: var(--muted); margin-top: 6px; text-align: center; line-height: 1.3; }
+    .link .tracks .s { color: var(--cue); }
+    .link.ad .wire { background: var(--adcolor, var(--ad1)); }
+    .link.ad .wire::after { border-left-color: var(--adcolor, var(--ad1)); }
+    .pulse {
+      position: absolute; top: -5px; left: 0; width: 13px; height: 13px; border-radius: 50%;
+      background: var(--cue); box-shadow: 0 0 10px var(--cue); animation: travel .5s linear forwards;
+    }
+    @keyframes travel { from { left: 0; } to { left: calc(100% - 13px); } }
+
+    /* ---- SGAI: the ads row ---- */
+    .chain.ads { margin-top: -4px; }
+    .chain.ads .node { min-height: 96px; }
+    .chain .spacer { grid-column: span 4; }
+    .chain.ads .up { grid-column: 5; display: flex; justify-content: center; }
+    .node.adsrv { border-style: dashed; }
+    .node .ns.big-ns { color: var(--text); }
+    .link.fetch .wire { background: repeating-linear-gradient(90deg, var(--line) 0 8px, transparent 8px 12px); }
+    .link.fetch.on .wire { background: var(--adcolor, var(--ad1)); }
+    .link.fetch.on .wire::after { border-left-color: var(--adcolor, var(--ad1)); }
+    .link.fetch .tracks b { color: var(--text); }
+    .node.ad { border-color: var(--adcolor, var(--ad1)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--adcolor, var(--ad1)) 30%, transparent); }
+    .node .state-line { font: 12px ui-monospace, monospace; color: var(--text); }
+
+    /* ---- players ---- */
+    .players { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .screen { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+    .screen h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
+    .screen h2 .tag { text-transform: none; letter-spacing: 0; font: 12px ui-monospace, monospace; color: var(--text); background: #21262d; padding: 1px 6px; border-radius: 4px; }
+    .screen h2 .state { margin-left: auto; text-transform: none; letter-spacing: 0; }
+    .screen h2 .snd { padding: 1px 8px; font-size: 11px; text-transform: none; letter-spacing: 0; }
+    .screen h2 .snd[aria-pressed="true"] { border-color: var(--in); color: var(--in); }
+    .stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; }
+    .stage > div { position: absolute; inset: 0; }
+    .stage canvas, .stage video { width: 100%; height: 100%; object-fit: contain; }
+    .screen .note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+    .ad-layer { position: absolute; inset: 0; opacity: 0; }
+    .ad-layer.on { opacity: 1; }
+    .ad-layer canvas, .ad-layer video { width: 100%; height: 100%; object-fit: contain; }
+    #p-ads { pointer-events: none; }
+    #p-out.off { opacity: 0; }
+    .ad-badge {
+      position: absolute; top: 10px; left: 10px; z-index: 2; background: #d29922; color: #000;
+      font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 4px;
+    }
+
+    /* ---- catalogs ---- */
+    .catalogs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .catalogs > h2 { grid-column: 1 / -1; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 -8px; }
+    .catalog-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+    .cat-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 8px; }
+    .cat-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .cat-ns { font: 12px ui-monospace, monospace; background: #21262d; padding: 1px 6px; border-radius: 4px; }
+    .cat-meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .cat-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .chip {
+      display: flex; flex-direction: column; gap: 1px; padding: 5px 9px; border-radius: 8px;
+      background: #0d1117; border: 1px solid var(--line); font-size: 12px; min-width: 90px;
+    }
+    .chip b { font: 600 12px ui-monospace, monospace; }
+    .chip .kind { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+    .chip .detail { color: var(--muted); font: 11px ui-monospace, monospace; }
+    .chip.is-signal { border-color: var(--cue); }
+    .chip.is-signal b { color: var(--cue); }
+    .chip.is-timeline { border-color: #a371f7; }
+    .chip.is-timeline b { color: #d2a8ff; }
+    .chip.added { box-shadow: 0 0 0 2px rgba(63,185,80,.35); }
+    .chip.added .kind::after { content: ' · added'; color: var(--in); }
+    .chip.removed { opacity: .55; border-style: dashed; }
+    .chip.removed b { text-decoration: line-through; }
+    .chip.removed .kind { color: #ff7b72; }
+    .cat-json {
+      margin: 0; max-height: 340px; overflow: auto; background: #0d1117; border-radius: 6px;
+      padding: 10px 12px; font: 12px/1.5 ui-monospace, monospace; color: #c9d1d9; white-space: pre;
+    }
+    .cat-json:empty { display: none; }
+    .cat-decoded { font: 12px ui-monospace, monospace; color: var(--cue); margin: 6px 0 0; overflow-wrap: anywhere; }
+    .cat-decoded:empty { display: none; }
+    .catalog-card { transition: border-color .6s, box-shadow .6s; }
+    .catalog-card.fresh { border-color: var(--cue); box-shadow: 0 0 0 2px var(--cue); transition: none; }
+    .cat-json .j-key { color: #79c0ff; }
+    .cat-json .j-str { color: #a5d6ff; }
+    .cat-json .j-num { color: #ffa657; }
+    .cat-json .j-bool, .cat-json .j-null { color: #ff7b72; }
+    .cat-json .j-str.long { cursor: pointer; }
+    .cat-json .j-size { color: var(--muted); font-size: 11px; background: #21262d; border-radius: 3px; padding: 0 4px; }
+    .cat-json .j-track .when-open { display: none; }
+    .cat-json .j-track.open .when-open { display: inline; }
+    .cat-json .j-track.open .when-closed { display: none; }
+    .cat-json .when-closed, .cat-json .j-head { cursor: pointer; }
+    .cat-json .when-closed:hover { background: #161b22; }
+    .cat-json .j-arrow { color: var(--muted); }
+    .cat-json .j-fold { color: var(--muted); font-style: italic; }
+    .cat-json .j-track.is-signal .when-closed .j-str { color: var(--cue); }
+    .cat-json .j-track.is-timeline .when-closed .j-str { color: #d2a8ff; }
+    .cat-note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+
+    /* ---- timeline ---- */
+    .timeline { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .timeline h2, .console h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+    .lane { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 8px; margin: 6px 0; }
+    .lane .label { color: var(--muted); font-size: 12px; }
+    .track { position: relative; height: 26px; background: #0d1117; border-radius: 4px; overflow: hidden; }
+    .seg { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding-left: 6px; font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+    .mark { position: absolute; top: 0; bottom: 0; width: 2px; }
+    .mark.arrive { background: var(--cue); }
+    .mark.splice { background: #fff; }
+    .mark.in { background: var(--in); }
+    .lead { position: absolute; top: 9px; height: 8px; background: repeating-linear-gradient(90deg, rgba(240,136,62,.55) 0 4px, transparent 4px 7px); }
+    .now { position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: var(--accent); }
+    .axis { display: grid; grid-template-columns: 150px 1fr; gap: 8px; color: var(--muted); font-size: 11px; }
+    .axis div:last-child { display: flex; justify-content: space-between; }
+    .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; margin-top: 6px; flex-wrap: wrap; }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+    /* ---- console ---- */
+    .console { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    #console { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; font: 12px ui-monospace, monospace; }
+    #console li { padding: 3px 0; border-bottom: 1px solid #21262d; display: grid; grid-template-columns: 70px 90px 1fr; gap: 8px; }
+    #console .t { color: var(--muted); }
+    #console .k { font-weight: 700; }
+    #console .k.cue { color: var(--cue); }
+    #console .k.ad { color: #ff7b72; }
+    #console .k.live { color: var(--in); }
+    #console .k.player { color: var(--accent); }
+    #console .d { color: var(--muted); overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="page-title">SSAI over MOQ</h1>
+    <nav id="flows"></nav>
+  </header>
+  <main>
+    <section class="how">
+      <p id="how"></p>
+    </section>
+    <section class="chain">
+      <div class="node" id="n-origin">
+        <h3>Origin · encoder</h3>
+        <div class="role" id="origin-role"></div>
+        <div class="ns" id="origin-ns"></div>
+      </div>
+      <div class="link" id="l1"><div class="wire"></div><div class="tracks" id="l1-tracks"></div></div>
+      <div class="node" id="n-relay1">
+        <h3>Relay MOQ</h3>
+        <div class="role">moqx forwards groups and objects without looking inside</div>
+      </div>
+      <div class="link" id="l2"><div class="wire"></div><div class="tracks" id="l2-tracks"></div></div>
+      <div class="node ssai" id="n-ssai">
+        <h3 id="server-title">ssai-server</h3>
+        <span class="mode" id="mode">LIVE</span>
+        <div class="big" id="ssai-big">—</div>
+        <div class="counters" id="ssai-counters">waiting for the ssai-server…</div>
+      </div>
+      <div class="link" id="l3"><div class="wire"></div><div class="tracks" id="l3-tracks">video<br>audio</div></div>
+      <div class="node" id="n-relay2">
+        <h3>Relay MOQ</h3>
+        <div class="role">the same relay: the output is another namespace</div>
+        <div class="ns" id="out-ns"></div>
+      </div>
+      <div class="link" id="l4"><div class="wire"></div><div class="tracks" id="l4-tracks">video<br>audio</div></div>
+      <div class="node" id="n-player">
+        <h3>Player</h3>
+        <div class="role" id="player-role">plays a plain stream: it gets no SCTE-35 and knows nothing about ads</div>
+      </div>
+    </section>
+    <!-- SGAI only: the ads live in the relay's cache, and the player asks for them -->
+    <section class="chain ads" id="ads-row" hidden>
+      <div class="spacer"></div>
+      <div class="node adsrv" id="n-adsrv">
+        <h3>Ad server · ad-origin</h3>
+        <div class="role">publishes each ad as VOD and subscribes to it once, from group 0, so the relay caches it whole</div>
+        <div class="ns big-ns">ads/ads/ad1 · ad2 · ad3</div>
+      </div>
+      <div class="link" id="l-cache"><div class="wire"></div><div class="tracks">video · audio<br>+ media timelines<br>once, at start</div></div>
+      <div class="node" id="n-cache">
+        <h3>Relay cache</h3>
+        <div class="role">holds the three ads whole (770 objects each) and answers every player's FETCH</div>
+        <div class="state-line" id="cache-state">waiting for a break</div>
+      </div>
+      <div class="link fetch" id="l-fetch"><div class="wire"></div><div class="tracks" id="fetch-label">FETCH adN<br>from the splice</div></div>
+      <div class="node" id="n-adplayer">
+        <h3>Ad player</h3>
+        <div class="role">the same page: opens the ad 3 s ahead, paused; at the splice it seeks, which is a FETCH</div>
+        <div class="state-line" id="adplayer-state">idle</div>
+      </div>
+    </section>
+
+    <section class="players">
+      <div class="screen">
+        <h2>Input <span class="tag" id="in-tag"></span><span class="state" id="in-state">idle</span><button class="snd" id="in-snd" aria-pressed="false">sound off</button></h2>
+        <div class="stage"><div id="p-in"></div></div>
+        <p class="note">What the origin publishes: the live stream runs on, with the SCTE-35 signal inside.</p>
+      </div>
+      <div class="screen">
+        <h2>Output <span class="tag" id="out-tag"></span><span class="state" id="out-state">idle</span><button class="snd" id="out-snd" aria-pressed="false">sound off</button></h2>
+        <div class="stage"><div id="p-out"></div><div id="p-ads"></div><span class="ad-badge" id="ad-badge" hidden></span></div>
+        <p class="note" id="out-note">What the viewer sees: during the break, the live groups are replaced by the ad's.</p>
+      </div>
+    </section>
+
+    <section class="catalogs" id="catalogs">
+      <h2>Catalogs · the MSF catalog track, as the players read it</h2>
+      <div id="cat-in"></div>
+      <div id="cat-out"></div>
+      <div id="cat-scte35"></div>
+      <div id="cat-record" hidden></div>
+      <div id="cat-ad" hidden></div>
+    </section>
+
+    <section class="timeline">
+      <h2>Timeline · last 90 s</h2>
+      <div class="lane"><span class="label" id="signal-label">SCTE-35 signal</span><div class="track" id="lane-cues"><div class="now"></div></div></div>
+      <div class="lane"><span class="label" id="out-label">ssai-server output</span><div class="track" id="lane-out"><div class="now"></div></div></div>
+      <div class="axis"><div></div><div><span>−90 s</span><span>−60 s</span><span>−30 s</span><span>now</span></div></div>
+      <div class="legend">
+        <span><i style="background:var(--cue)"></i>OUT cue arrives</span>
+        <span><i style="background:#fff"></i>splice point</span>
+        <span><i style="background:var(--in)"></i>cue IN</span>
+        <span><i style="background:var(--live)"></i>live</span>
+        <span><i style="background:var(--ad1)"></i>ad1</span>
+        <span><i style="background:var(--ad2)"></i>ad2</span>
+        <span><i style="background:var(--ad3)"></i>ad3</span>
+      </div>
+    </section>
+
+    <section class="console">
+      <h2 id="console-title">ssai-server log (outside MOQ, never reaches the player)</h2>
+      <ul id="console"></ul>
+    </section>
+  </main>
+  <script type="module" src="./src/flow.ts"></script>
+</body>
+</html>
