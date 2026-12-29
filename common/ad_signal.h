@@ -1,14 +1,14 @@
 /*
- * ad_signal -- the record that announces an ad break to an SGAI player: ad
+ * ad_signal -- the record that announces an ad break to the player: ad
  * creative signaling over an MSF event timeline
  * (draft-riedl-moq-ad-creative-signaling-02). One signed record per break,
  * a SVTA 2053 Version 2 "pod" envelope: the ads with their slots, and the
  * tracking requests the player makes for each.
  *
- * In SSAI a Slot describes media that is already in the stream. Here it also
- * says where the ad is: its "media" member (a SVTA 2053 MediaReference) holds
- * the MSF URL of the ad's catalog (draft-ietf-moq-msf-02, 11.1), such as
- * moqt://relay.example/moq-relay#msf:ads-ads-ad2--catalog.
+ * In SSAI a Slot describes media that is already in the stream. In SGAI it
+ * also says where the ad is: its "media" member (a SVTA 2053 MediaReference)
+ * holds the MSF URL of the ad's catalog (draft-ietf-moq-msf-02, 11.1), such
+ * as moqt://relay.example/moq-relay#msf:ads-ads-ad2--catalog.
  */
 #ifndef ADS_AD_SIGNAL_H
 #define ADS_AD_SIGNAL_H
@@ -48,8 +48,10 @@ struct ads_pod {
 };
 
 struct ads_signal_cfg {
-	const char *relay;              /* where a player finds the ads: moqt:// */
-	const char *ns_prefix;          /* the ads' namespaces: PREFIX/AD */
+	/* SGAI: where a player finds the ads, moqt://, and their namespaces,
+	 * PREFIX/AD. Both NULL in SSAI: the ads are in the stream. */
+	const char *relay;
+	const char *ns_prefix;
 	const char *click_through;      /* https page a click opens */
 	const char *beacons;            /* tracking URLs: https://HOST[/PATH] */
 	const struct ads_signer *signer;
@@ -73,5 +75,16 @@ int ads_pod_new_capabilities(struct ads_pod *pod);
 size_t ads_pod_record(const struct ads_pod *pod,
 		      const struct ads_signal_cfg *cfg, int64_t iat,
 		      char *out, size_t cap);
+
+typedef void (*ads_event_fn)(void *arg, const struct ads_capability *cap,
+			     const char *type);
+
+/*
+ * Call @fn for each event of @pod that has a time, after @from_us and up to
+ * @to_us from the start of the break: podStart first, podEnd last. It is what
+ * a server that plays the ads itself has aired between two moments.
+ */
+void ads_pod_events(const struct ads_pod *pod, int64_t from_us, int64_t to_us,
+		    ads_event_fn fn, void *arg);
 
 #endif

@@ -1,58 +1,13 @@
 // The insertion controller with players that only say what is on screen: the
 // cases a healthy stream does not show.
-import { generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/canvas.js', () => ({ sizeCanvas: () => {} }));
 
 import { InsertionController } from '../src/sgai.js';
 import { AD_SIGNAL_EVENT_TYPE } from '../src/ad-signal.js';
-import { canonicalize } from '../src/record-sig.js';
 import type { BeaconSender } from '../src/tracking.js';
-
-type Handler = (e: Record<string, unknown>) => void;
-
-/** A player whose frame on screen the test sets. */
-class FakePlayer {
-  readonly handlers = new Map<string, Handler>();
-  readonly engine = { on: (ev: string, cb: Handler) => { this.handlers.set(ev, cb); } };
-  frameMs: number | null = null;
-  seekable = true;
-  calls: string[] = [];
-  get videoPresentation() { return { frameTimestampUs: this.frameMs === null ? null : BigInt(Math.round(this.frameMs)) * 1000n }; }
-  on(ev: string, cb: Handler): void { this.handlers.set(ev, cb); }
-  emit(ev: string, e: Record<string, unknown> = {}): void { this.handlers.get(ev)?.(e); }
-  load() { return Promise.resolve(); }
-  seek(ms: number) { this.calls.push(`seek ${Math.round(ms)}`); return Promise.resolve(); }
-  destroy() { this.calls.push('destroy'); return Promise.resolve(); }
-  play() { this.calls.push('play'); }
-  pause() { this.calls.push('pause'); }
-  mute() {}
-  unmute() { return Promise.resolve(); }
-}
-
-const T0 = Date.UTC(2026, 11, 29, 12);
-const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-const keys = { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'ch' } as JsonWebKey & { kid: string }], kid: 'ch' };
-
-function signed(record: Record<string, unknown>): Record<string, unknown> {
-  const head = Buffer.from('{"alg":"EdDSA","kid":"ch","b64":false,"crit":["b64"]}').toString('base64url');
-  const value = sign(null, Buffer.from(`${head}.${canonicalize(record)}`), privateKey).toString('base64url');
-  return { ...record, sig: `${head}..${value}` };
-}
-
-const TYPES = ['loaded', 'impression', 'start', 'firstQuartile', 'midpoint', 'thirdQuartile', 'complete', 'pause', 'resume', 'skip', 'error'];
-const slot = (name: string, start: number, duration: number) => ({
-  type: 'linear', start, duration, skipOffset: 3, identifiers: [{ scheme: 'x', value: name }],
-  media: [{ id: name, type: 'application/moqt', uri: `moqt://r/p#msf:ads-${name}--catalog` }],
-  tracking: TYPES.map((type) => ({ type, urls: [`https://b.example/${name}/${type}`] })),
-});
-const record = (...slots: ReturnType<typeof slot>[]) => ({
-  M: T0 + 5000, data: { version: 2, type: 'pod', payload: [{
-    duration: slots.reduce((n, s) => n + s.duration, 0), slots,
-    tracking: ['podStart', 'podEnd'].map((type) => ({ type, urls: [`https://b.example/pod/${type}`] })),
-  }] },
-});
+import { FakePlayer, fakeClock, keys, record, signed, slot, T0 } from './fakes.js';
 
 function setup() {
   const live = new FakePlayer();
@@ -63,7 +18,7 @@ function setup() {
     live: live as never, liveHost: el(), adHost: el(), keys,
     beacons: { send: (e: { urls: string[] }) => fired.push(new URL(e.urls[0]!).pathname.slice(1)) } as unknown as BeaconSender,
     openPlayer: (_host, media) => { const p = new FakePlayer(); ads.set(media.namespace.split('/')[1]!, p); return p as never; },
-    log: () => {}, onRefused: (r) => refused.push(r),
+    log: () => {}, onRefused: (r) => refused.push(r.reason),
   });
   /** Time passes: the live stream plays, and so do the ads that were started. */
   const run = async (ms: number): Promise<void> => {
@@ -81,7 +36,7 @@ function setup() {
   const receive = async (r: Record<string, unknown>): Promise<void> => {
     live.emit('event_timeline', { eventType: AD_SIGNAL_EVENT_TYPE, records: [{ wire: r }] });
     // The signature check runs outside the fake clock.
-    await vi.waitFor(async () => { await (controller as unknown as { queue: Promise<void> }).queue; });
+    await vi.waitFor(async () => { await controller.settled(); });
   };
   const ready = (name: string): void => ads.get(name)!.emit('ready', { isLive: false });
   return { controller, live, ads, fired, refused, run, receive, ready };
@@ -89,8 +44,7 @@ function setup() {
 
 describe('insertion controller', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'], now: T0 });
-    vi.stubGlobal('window', globalThis);
+    fakeClock();
     vi.stubGlobal('document', { createElement: () => ({ classList: { add() {} }, remove() {} }) });
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });

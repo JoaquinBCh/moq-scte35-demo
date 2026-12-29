@@ -21,9 +21,9 @@ export interface Flow {
   origin: string;
   /** For the flow page: what is particular about this path. */
   how: string;
-  /** SSAI (default): the ads come spliced into the output. SGAI: the output
-   * is the live stream plus an ad creative signaling track, and the viewer plays
-   * the ads itself. */
+  /** SSAI (default): the ads come spliced into the output, and its ad creative
+   * signaling track says what to report. SGAI: the output is the live stream,
+   * that track also says where the ads are, and the viewer plays them itself. */
   mode?: 'ssai' | 'sgai';
 }
 
@@ -37,7 +37,9 @@ export const FLOWS: Flow[] = [
     how: 'The encoder put the splice_info_section in an SEI on the IDR frame where each break ' +
       'starts, and FFmpeg publishes that video as it is. The ssai-server has to look into ' +
       'every video frame to find it, cuts at that frame (the cue is immediate: the frame is ' +
-      'the splice point) and strips it before republishing.',
+      'the splice point) and strips it before republishing. It also writes a signed record per break ' +
+      'on the ad-creative track, right as the break starts: which ads are in the stream, when, and what ' +
+      'the player has to report of each.',
   },
   {
     id: 'track', tab: '2 · TRACK', title: '2 · SCTE-35 track → SSAI',
@@ -49,7 +51,9 @@ export const FLOWS: Flow[] = [
       'come about 5 s ahead, each twice. FFmpeg publishes every section byte for byte on its ' +
       'own catalog track (MSF event timeline, urn:scte:scte35:2022:bin), timed on the splice ' +
       'point. The ssai-server subscribes to that track: it knows when to cut without opening ' +
-      'the video, and the output leaves the track out.',
+      'the video, and the output leaves the track out. In its place goes the ad-creative track, with a ' +
+      'signed record per break, some 5 s ahead: which ads are in the stream, when, and what the player ' +
+      'has to report of each.',
   },
   {
     id: 'sgai', tab: '3 · SGAI', title: '3 · SCTE-35 track → SGAI (ad creative signaling)',

@@ -23,7 +23,7 @@ RELAY_WT_URL="${RELAY_WT_URL:-https://$RELAY_HOST:$RELAY_PORT/moq-relay}"
 WEB_PORT="${WEB_PORT:-5180}"
 MONITOR_PORT="${MONITOR_PORT:-5040}"
 
-# Where the SGAI records send the tracking requests. The default never
+# Where the ad-creative records send the tracking requests. The default never
 # leaves the demo: the page hands requests for that host to its own server
 # (/api/beacons). Set it to a real https endpoint to use that instead.
 BEACONS_URL="${BEACONS_URL:-https://beacons.example}"

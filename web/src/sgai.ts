@@ -29,10 +29,10 @@
  */
 import type { Player } from '@openmoq/playa';
 
-import { AD_SIGNAL_EVENT_TYPE, type AdMedia, parseRecord, type Pod, type Slot, type TrackingEvent } from './ad-signal.js';
+import type { AdMedia, Pod, Slot, TrackingEvent } from './ad-signal.js';
 import { sizeCanvas } from './canvas.js';
-import { type KeyProvision, verifyRecord } from './record-sig.js';
-import { type BeaconSender, EventTracker } from './tracking.js';
+import { breakLabel, type FeedOptions, frameTimeMs, type NextEvent, RecordFeed, sooner } from './record-feed.js';
+import { type BeaconSender, EventTracker, resolveRemote } from './tracking.js';
 
 /** Open the ad's player this long before its start. */
 const PRELOAD_MS = 3000;
@@ -48,18 +48,6 @@ const LATE_JOIN_MS = 1000;
 const END_TOLERANCE_MS = 250;
 /** A frame stands for at most this long: past it, the media has stalled. */
 const FRAME_HOLD_MS = 100;
-/** Resolve $remote fields at a random time within this of the preload. */
-const REMOTE_SPREAD_MS = 1500;
-
-interface TimelineEvent {
-  readonly eventType: string;
-  readonly records: readonly { readonly wire?: unknown }[];
-}
-
-/** The engine under the playa facade emits the parsed timeline records. */
-interface TimelineSource {
-  on(event: 'event_timeline', cb: (e: TimelineEvent) => void): unknown;
-}
 
 /** What the controller does, for a page that shows it (the flow page). */
 export interface AdEvent {
@@ -83,19 +71,16 @@ export interface AdState {
   readonly clickThrough: string | null;
 }
 
-export interface ControllerOptions {
+export interface ControllerOptions extends Pick<FeedOptions, 'keys' | 'refreshKeys' | 'onRefused'> {
   readonly live: Player;
   readonly liveHost: HTMLElement;
   readonly adHost: HTMLElement;
-  readonly keys: KeyProvision;
   readonly beacons: BeaconSender;
   /** A muted, paused player for an ad. */
   readonly openPlayer: (host: HTMLElement, media: AdMedia) => Player;
   readonly log: (msg: string) => void;
   /** A record that verified: a new break, or a correction of one. */
   readonly onBreak?: (pod: Pod, kid: string) => void;
-  /** A record that was refused, and why. */
-  readonly onRefused?: (reason: string) => void;
   /** A tracking event happened: its requests are on their way. */
   readonly onTracking?: (event: TrackingEvent) => void;
   readonly onEvent?: (e: AdEvent) => void;
@@ -132,49 +117,26 @@ interface AdSlot {
   frame: { readonly ms: number; readonly since: number } | null;
 }
 
-const label = (m: number): string => `break ${new Date(m).toLocaleTimeString('en-GB', { hour12: false })}`;
-
 export class InsertionController {
-  /** Records already looked at: the track repeats them every second. */
-  private readonly seen = new Set<string>();
   private readonly finished = new Set<number>();
   private readonly breaks = new Map<number, Break>();
   private onAir: AdSlot | null = null;
   private soundOn = false;
   private ticker: number | null = null;
-  private queue: Promise<void> = Promise.resolve();
+  private readonly feed: RecordFeed;
 
   constructor(private readonly o: ControllerOptions) {
-    const engine = (o.live as unknown as { engine?: TimelineSource }).engine;
-    if (!engine) {
-      o.log('this player does not expose its event timelines');
-      return;
-    }
-    engine.on('event_timeline', (e) => {
-      if (e.eventType !== AD_SIGNAL_EVENT_TYPE) return;
-      for (const r of e.records) this.receive(r.wire as Record<string, unknown>);
+    this.feed = new RecordFeed(o.live, {
+      ...o, onPod: (pod, kid) => this.schedule(pod, kid),
     });
+  }
+
+  /** Resolves when every record received so far has been dealt with. */
+  settled(): Promise<void> {
+    return this.feed.settled();
   }
 
   // ─── records ─────────────────────────────────────────────────────
-
-  private receive(record: Readonly<Record<string, unknown>>): void {
-    const text = JSON.stringify(record);
-    if (this.seen.has(text)) return;
-    this.seen.add(text);
-    if (this.seen.size > 64) this.seen.delete(this.seen.values().next().value!);
-    // One at a time: a correction must not overtake the record it corrects.
-    this.queue = this.queue.then(async () => {
-      try {
-        const kid = await verifyRecord(record, this.o.keys);
-        for (const pod of parseRecord(record)) this.schedule(pod, kid);
-      } catch (err) {
-        const why = (err as Error).message;
-        this.o.log(`record refused: ${why}`);
-        this.o.onRefused?.(why);
-      }
-    });
-  }
 
   private schedule(pod: Pod, kid: string): void {
     const now = this.clock();
@@ -182,7 +144,7 @@ export class InsertionController {
     const known = this.breaks.get(pod.m);
     if (known) {
       this.correct(known, pod);
-      this.o.log(`${label(pod.m)}: corrected record`);
+      this.o.log(`${breakLabel(pod.m)}: corrected record`);
     } else {
       const brk: Break = {
         pod, slots: [], delayMs: 0, pausedAt: null, started: false, playedOut: false,
@@ -190,8 +152,8 @@ export class InsertionController {
       };
       brk.slots = pod.slots.map((s) => this.newSlot(brk, s));
       this.breaks.set(pod.m, brk);
-      this.resolveRemote(pod.remoteTracking, brk.tracker);
-      this.o.log(`${label(pod.m)}: ${pod.slots.length} ad(s), ${pod.durationMs / 1000} s, ` +
+      resolveRemote(pod.remoteTracking, brk.tracker, this.o.beacons, this.o.log);
+      this.o.log(`${breakLabel(pod.m)}: ${pod.slots.length} ad(s), ${pod.durationMs / 1000} s, ` +
         `starts in ${((pod.m - now) / 1000).toFixed(1)} s`);
       this.ticker ??= window.setInterval(() => this.tick(), TICK_MS);
     }
@@ -231,36 +193,16 @@ export class InsertionController {
     this.o.onTracking?.(event);
   };
 
-  /** $remote.tracking: the events are behind a URL. A whole audience gets
-   *  the record at once, so each player asks at a random time. */
-  private resolveRemote(url: string | undefined, tracker: EventTracker): void {
-    if (url === undefined) return;
-    window.setTimeout(() => {
-      this.o.beacons.fetchEvents(url)
-        .then((events) => tracker.replace(events))
-        .catch((err: unknown) => this.o.log(`$remote.tracking: ${(err as Error).message}`));
-    }, Math.random() * REMOTE_SPREAD_MS);
-  }
-
   // ─── clocks ──────────────────────────────────────────────────────
 
   /** The media clock: the live frame on screen, or the wall clock. */
   private clock(): number {
-    return this.frameTimeMs(this.o.live) ?? Date.now();
+    return frameTimeMs(this.o.live) ?? Date.now();
   }
 
   /** Where a break is, from its start. It stands still while paused. */
   private breakTime(brk: Break): number {
     return (brk.pausedAt ?? this.clock()) - brk.delayMs - brk.pod.m;
-  }
-
-  /** Wall-clock time of the frame on screen, in ms, if the player knows it. */
-  private frameTimeMs(p: Player | null): number | null {
-    const us = p?.videoPresentation?.frameTimestampUs;
-    if (us === null || us === undefined) return null;
-    const ms = Number(us / 1000n);
-    // A LOC timestamp here is the capture time: anything else is not ours.
-    return Math.abs(ms - Date.now()) < 60_000 ? ms : null;
   }
 
   /** How far into its slot the ad on screen is. A frame counts until the
@@ -336,7 +278,7 @@ export class InsertionController {
     const p = this.o.openPlayer(s.host, s.slot.media);
     s.player = p;
     sizeCanvas(s.host);
-    this.resolveRemote(s.slot.remoteTracking, s.tracker);
+    resolveRemote(s.slot.remoteTracking, s.tracker, this.o.beacons, this.o.log);
     if (s.slot.verifications) this.o.log(`${s.slot.name}: ${s.slot.verifications} verification script(s), not run by this player`);
     p.on('playing', () => this.show(s));
     p.on('ready', ({ isLive }) => {
@@ -437,7 +379,7 @@ export class InsertionController {
     this.finished.add(brk.pod.m);
     if (!brk.started) return;
     if (brk.playedOut) brk.tracker.ended();
-    this.o.log(`${label(brk.pod.m)}: over, back to live`);
+    this.o.log(`${breakLabel(brk.pod.m)}: over, back to live`);
   }
 
   private close(s: AdSlot): void {
@@ -466,6 +408,23 @@ export class InsertionController {
       skipInMs: slot.skipOffsetMs === undefined ? null : Math.max(0, slot.skipOffsetMs - this.position(s)),
       clickThrough: slot.clickThrough ?? null,
     };
+  }
+
+  /** The player on screen: the ad's, or the live one. */
+  get screen(): Player {
+    return this.onAir?.player ?? this.o.live;
+  }
+
+  /** The next event to report, if the ads play on. */
+  next(): NextEvent | null {
+    let first: NextEvent | null = null;
+    for (const brk of this.breaks.values()) {
+      const t = this.breakTime(brk);
+      first = sooner(first, brk.tracker.next(t));
+      for (const s of brk.slots)
+        if (!s.late && !s.done) first = sooner(first, s.tracker.next(s.shown ? this.position(s) : t - s.slot.startMs));
+    }
+    return first;
   }
 
   /** The page's mute button: sound goes to whatever is on screen. */

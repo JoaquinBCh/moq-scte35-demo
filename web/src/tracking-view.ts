@@ -4,6 +4,7 @@
  * the tracking endpoint.
  */
 import type { Pod, TrackingEvent } from './ad-signal.js';
+import type { Refusal } from './record-feed.js';
 
 /** What the endpoint got (web/beacons.mjs), from any viewer. */
 export interface Beacon {
@@ -71,8 +72,8 @@ export class TrackingView {
     for (const [path, chip] of this.chips) if (!chip.isConnected) this.chips.delete(path);
   }
 
-  refused(reason: string): void {
-    this.signature.textContent = `record refused: ${reason}`;
+  refused({ code, reason }: Refusal): void {
+    this.signature.textContent = code === 'TrackAbsent' ? reason : `record refused: ${reason}`;
     this.signature.className = 'trk-sig bad';
   }
 

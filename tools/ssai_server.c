@@ -4,7 +4,10 @@
  * Subscribes to a live broadcast, reads its SCTE-35 cues and republishes
  * the broadcast under another namespace, replacing the live video and audio
  * with pre-encoded ads (round robin) during each break. The player of the
- * output namespace plays a normal stream and knows nothing about ads.
+ * output namespace plays a normal stream. With a signing key, that stream
+ * also gets an "ad-creative" track: a signed record per break
+ * (common/ad_signal.h) with the ads and the tracking requests the player
+ * makes as they show.
  *
  * usage: ssai-server URL IN_NS OUT_NS AD.mp4 [AD.mp4...] [options]
  *   --insecure          skip TLS verification (local relay)
@@ -12,15 +15,15 @@
  *                       (default any)
  *   --monitor HOST:PORT send each state change as a JSON datagram (UDP) to
  *                       a monitoring endpoint (default none)
- *   --sgai PREFIX       server-guided insertion: the live goes out untouched,
- *                       plus an "ad-creative" track with a signed record per
- *                       break (common/ad_signal.h). The ads are the
- *                       broadcasts PREFIX/<name>. With:
- *     --ads-relay URL     the relay of the ads, as players reach it (moqt)
+ *   --sign-key KEY.pem  publish the "ad-creative" track, signed with this
+ *                       Ed25519 private key. With:
+ *     --kid ID            the key's name in the player's key set
  *     --beacons URL       where the tracking requests go (https)
  *     --click-through URL the page that a click on an ad opens (https)
- *     --sign-key KEY.pem  Ed25519 private key that signs the records
- *     --kid ID            the key's name in the player's key set
+ *   --sgai PREFIX       server-guided insertion: the live goes out untouched,
+ *                       and the records also say where the ads are: the
+ *                       broadcasts PREFIX/<name>. Needs --sign-key and:
+ *     --ads-relay URL     the relay of the ads, as players reach it (moqt)
  *
  * Cue sources:
  *   track  the SCTE-35 event timeline (eventType urn:scte:scte35:2022:bin):
@@ -39,11 +42,13 @@
  * first live keyframe at or after the break end. Ads must be encoded with
  * the live profile (same codec, size, rate and AAC config); the server only
  * rewrites their timestamps onto the live clock. The live feed paces the
- * ads: each live frame releases the ad frames due up to its timestamp.
+ * ads: each live frame releases the ad frames due up to its timestamp. The
+ * records announce the keyframes where the cuts should fall, from the
+ * spacing of the ones before.
  *
- * The output catalog holds the media tracks only: no SCTE-35, no state. The
- * server reports its state (scheduled, ad N, back to live) out of band,
- * as JSON over UDP (--monitor), for the demo page.
+ * The output catalog holds the media tracks, and ad-creative if it is on: no
+ * SCTE-35, no state. The server reports its state (scheduled, ad N, back to
+ * live) out of band, as JSON over UDP (--monitor), for the demo page.
  */
 #include <moq/endpoint.h>
 #include <moq/media_receiver.h>
@@ -83,10 +88,13 @@
  * break end can come out just before it. Keyframes are a GOP (1 s) apart,
  * so this margin cannot pick the wrong one. */
 #define KEYFRAME_TOLERANCE_US 200000
+#define ON_KEYFRAME_US   100000       /* an expected keyframe this near is on the point */
 #define CLOCK_SETTLE_US  1500000      /* CMAF input: clock anchoring window */
 #define SCTE35_EVENT_TYPE "urn:scte:scte35:2022:bin"
 #define SIGNAL_RECORDS   4            /* breaks on the ad-creative track */
 #define SIGNAL_KEEP_US   10000000     /* a record stays this long after its break */
+#define SIGNAL_REPEAT_MS 1000
+#define SIGNAL_OFF_US    40000        /* a record this far off is corrected: a frame */
 
 static volatile sig_atomic_t stop;
 
@@ -135,6 +143,10 @@ struct brk {
 	int64_t return_us;              /* first live keyframe after it */
 	unsigned first_ad;              /* round robin position */
 	size_t announced_slot;          /* slots reported on the status track */
+	/* What the ad-creative track says of this break (no slots: nothing). */
+	struct ads_pod pod;
+	int64_t said_start_us, said_end_us;
+	int64_t aired_us;               /* events reported up to here, in the pod */
 };
 
 struct server {
@@ -150,9 +162,10 @@ struct server {
 	moq_media_receiver_t *rx;
 	moq_media_sender_t *tx;
 	bool use_track, use_sei, use_emsg;
-	/* SGAI: the live goes out untouched and each break is announced on
-	 * an ad creative signaling timeline; the player plays the ads itself. */
+	/* SGAI: the live goes out untouched and the player plays the ads. */
 	bool sgai;
+	/* Each break is announced on an ad creative signaling timeline. */
+	bool signals;
 	struct ads_signal_cfg signal;
 	struct ads_signer *signer;      /* owned */
 	moq_media_track_t *creatives;
@@ -162,11 +175,13 @@ struct server {
 	 * track holds them all (4.1 of the draft) and it repeats each second: a
 	 * player that subscribes gets what is written from then on. */
 	struct signal_record {
+		int64_t splice_us;
 		int64_t keep_until_us;
 		size_t len;
 		char json[ADS_RECORD_MAX];
 	} records[SIGNAL_RECORDS];
 	size_t nrecords;
+	int64_t published_ms;
 	uint64_t sei_stripped;
 	bool catalog_ready;
 	bool input_ended;
@@ -177,6 +192,10 @@ struct server {
 	 * subscribe time) wait for it: only then is it known which are over. */
 	bool have_live;
 	int64_t live_us;                /* latest live video timestamp */
+	/* The live keyframes, to know ahead where a cut will fall: the first
+	 * and the last of a run with an even spacing. */
+	int64_t first_key_us, key_us, gop_us;
+	int64_t nkeys;
 	struct early_cue {
 		uint8_t sec[ADS_SCTE35_MAX];
 		size_t len;
@@ -270,6 +289,269 @@ static void status(struct server *x, int64_t at_us, const char *fmt, ...)
 	if (x->monitor_fd >= 0 && n > 0 && (size_t)n < sizeof(rec))
 		sendto(x->monitor_fd, rec, (size_t)n, 0,
 		       (const struct sockaddr *)&x->monitor, sizeof(x->monitor));
+}
+
+/* ---- ad creative signaling ------------------------------------------------ */
+
+/* One object of the ad-creative track: the array of every record held. */
+static moq_result_t signal_publish(struct server *x)
+{
+	static char array[SIGNAL_RECORDS * (ADS_RECORD_MAX + 1) + 2];
+	size_t n = 0;
+
+	if (!x->creatives)
+		return MOQ_ERR_WRONG_STATE;
+	array[n++] = '[';
+	for (size_t i = 0; i < x->nrecords; i++) {
+		if (i)
+			array[n++] = ',';
+		memcpy(array + n, x->records[i].json, x->records[i].len);
+		n += x->records[i].len;
+	}
+	array[n++] = ']';
+	x->published_ms = now_ms();
+	return moq_media_sender_write_event(x->tx, x->creatives,
+					    (const uint8_t *)array, n);
+}
+
+static void signal_drop(struct server *x, size_t i)
+{
+	x->nrecords--;
+	memmove(&x->records[i], &x->records[i + 1],
+		(x->nrecords - i) * sizeof(x->records[0]));
+}
+
+/* Once a second: the records again, for late joiners. When the last one
+ * goes, an empty array says so. */
+static void signal_repeat(struct server *x)
+{
+	if (!x->nrecords || now_ms() - x->published_ms < SIGNAL_REPEAT_MS)
+		return;
+	while (x->nrecords && x->records[0].keep_until_us <= x->live_us)
+		signal_drop(x, 0);
+	signal_publish(x);
+}
+
+/*
+ * The ads of a break: one after the other, round robin from @first. The
+ * first one starts @at after the splice point, and the last one is cut at the
+ * break end. In SSAI the return is on a live keyframe near that end: an ad
+ * that ends that near is whole, and the pod ends with it. No ad starts from
+ * @last on: the one on air holds its last frame until the return.
+ */
+static void fill_pod(const struct server *x, struct ads_pod *pod,
+		     unsigned first, int64_t at, int64_t last)
+{
+	int64_t margin = x->sgai ? 0 : KEYFRAME_TOLERANCE_US;
+	/* A correction adds no slots: they would have no capability. */
+	size_t max = pod->nslots ? pod->nslots : ADS_POD_SLOTS;
+
+	pod->nslots = 0;
+	while (pod->duration_us - at > margin && pod->nslots < max &&
+	       (!pod->nslots || at < last)) {
+		const struct ad *ad = &x->ads[(first + pod->nslots) % x->nads];
+		struct ads_slot *s = &pod->slots[pod->nslots++];
+
+		s->ad = ad->name;
+		s->start_us = at > 0 ? at : 0;
+		s->creative_us = ad->duration_us;
+		s->duration_us = ad->duration_us;
+		if (at + s->duration_us > pod->duration_us + margin)
+			s->duration_us = pod->duration_us - at;
+		at += s->duration_us;
+	}
+	if (llabs(pod->duration_us - at) <= margin)
+		pod->duration_us = at;
+}
+
+/* Sign the record of @pod and publish it, in place of the one with the same
+ * splice point if there is one: the latest record of a break is the good one. */
+static int signal_put(struct server *x, uint32_t id, const struct ads_pod *pod)
+{
+	static struct signal_record next;
+	moq_result_t rc;
+	size_t i = 0;
+
+	next.splice_us = pod->splice_us;
+	next.keep_until_us = pod->splice_us + pod->duration_us + SIGNAL_KEEP_US;
+	next.len = ads_pod_record(pod, &x->signal, now_ms() / 1000, next.json,
+				  sizeof(next.json));
+	if (!next.len) {
+		fprintf(stderr, "break %u: no record: too long, or the "
+			"signature failed\n", id);
+		return -1;
+	}
+	while (i < x->nrecords && x->records[i].splice_us != pod->splice_us)
+		i++;
+	if (i == SIGNAL_RECORDS) {
+		signal_drop(x, 0);
+		i--;
+	}
+	if (i == x->nrecords)
+		x->nrecords++;
+	x->records[i] = next;
+	rc = signal_publish(x);
+	fprintf(stderr, "break %u: on the " ADS_SIGNAL_TRACK " track, %.1f s "
+		"ahead: %s%s%s\n", id, ms(pod->splice_us - x->live_us) / 1000,
+		next.json, rc == MOQ_OK ? "" : " -- not queued: ",
+		rc == MOQ_OK ? "" : moq_strerror(rc));
+	return 0;
+}
+
+/* Tell the monitor about the record. The tracking endpoint takes from here
+ * which capabilities exist, and what each one stands for. */
+static void signal_report(struct server *x, uint32_t id, const char *state,
+			  const struct ads_pod *pod)
+{
+	char caps[ADS_POD_SLOTS * 80];
+	size_t n = 0;
+
+	caps[0] = '\0';
+	for (size_t i = 0; i < pod->nslots && n < sizeof(caps); i++)
+		n += (size_t)snprintf(caps + n, sizeof(caps) - n,
+				      ",\"%s\":\"%s\"",
+				      pod->slots[i].cap.hex, pod->slots[i].ad);
+	status(x, pod->splice_us, "{\"state\":\"%s\",\"event_id\":%u,"
+	       "\"splice_ms\":%.0f,\"duration_ms\":%.0f,"
+	       "\"source\":\"" ADS_SIGNAL_TRACK "\","
+	       "\"capabilities\":{\"%s\":\"pod\"%s}}", state, id,
+	       ms(pod->splice_us), ms(pod->duration_us), pod->cap.hex, caps);
+}
+
+/*
+ * SGAI: announce a break. The record says when it starts (the splice point,
+ * on the live clock), which ads fill it, where they are and the tracking
+ * requests of each.
+ */
+static void sgai_announce(struct server *x, uint32_t id, int64_t splice_us,
+			  int64_t end_us)
+{
+	struct ads_pod pod = {
+		.splice_us = splice_us,
+		.duration_us = end_us - splice_us,
+	};
+
+	if (x->has_sgai_last && x->sgai_last_id == id)
+		return;
+	fill_pod(x, &pod, x->next_ad, 0, pod.duration_us);
+	x->next_ad = (x->next_ad + 1) % x->nads;
+	if (ads_pod_new_capabilities(&pod) < 0 || signal_put(x, id, &pod) < 0)
+		return;
+	x->has_sgai_last = true;
+	x->sgai_last_id = id;
+	x->breaks++;
+	signal_report(x, id, "scheduled", &pod);
+}
+
+/* Follow the spacing of the live keyframes. The timestamps are off by some
+ * ms each: over a run of them that evens out. */
+static void note_key(struct server *x, int64_t ts)
+{
+	if (x->nkeys > 1 &&
+	    llabs(ts - x->key_us - x->gop_us) > KEYFRAME_TOLERANCE_US) {
+		x->first_key_us = x->key_us;
+		x->nkeys = 1;
+	}
+	if (!x->nkeys)
+		x->first_key_us = ts;
+	x->key_us = ts;
+	x->nkeys++;
+	if (x->nkeys > 1)
+		x->gop_us = (ts - x->first_key_us) / (x->nkeys - 1);
+}
+
+/*
+ * Where a cut asked for at @at will fall: on the first live keyframe that
+ * comes from there on (see on_live_frame). A player is a fraction of a second
+ * behind this server, so it has to be right the first time: a correction at
+ * the cut gets there after the event it corrects.
+ */
+static int64_t next_cut(const struct server *x, int64_t at)
+{
+	int64_t from = at - KEYFRAME_TOLERANCE_US;
+	int64_t n = 1, cut;
+
+	if (x->nkeys < 2 || x->gop_us <= 0)
+		return at;
+	if (from > x->key_us + x->gop_us)
+		n = (from - x->key_us + x->gop_us - 1) / x->gop_us;
+	cut = x->key_us + n * x->gop_us;
+	/* There is a keyframe on the point: its own time is the exact one. */
+	return llabs(cut - at) <= ON_KEYFRAME_US ? at : cut;
+}
+
+/*
+ * SSAI: say that the ads of the break run from @start_us to @end_us. The
+ * first time, ahead of the break, both are where the cuts should fall. It is
+ * called again with the real ones, and corrects the record when it was off.
+ * The start said first is the record's splice point for good: it is what
+ * tells a correction from another break.
+ */
+static void ssai_signal(struct server *x, int64_t start_us, int64_t end_us)
+{
+	struct brk *b = &x->brk;
+	bool first = b->pod.nslots == 0;
+
+	if (!x->signals || (!first &&
+	    llabs(start_us - b->said_start_us) <= SIGNAL_OFF_US &&
+	    llabs(end_us - b->said_end_us) <= SIGNAL_OFF_US))
+		return;
+	if (first)
+		b->pod.splice_us = start_us;
+	b->pod.duration_us = end_us - b->pod.splice_us;
+	fill_pod(x, &b->pod, b->first_ad, start_us - b->pod.splice_us,
+		 b->end_us - SLOT_TOLERANCE_US - b->pod.splice_us);
+	if (!b->pod.nslots)
+		return;
+	if (first && ads_pod_new_capabilities(&b->pod) < 0) {
+		b->pod.nslots = 0;
+		return;
+	}
+	b->said_start_us = start_us;
+	b->said_end_us = end_us;
+	if (signal_put(x, b->event_id, &b->pod) < 0) {
+		if (first)
+			b->pod.nslots = 0;
+		return;
+	}
+	if (first)
+		signal_report(x, b->event_id, "signaled", &b->pod);
+}
+
+/* SSAI: the break will not happen. Its record goes, before any player
+ * reports ads that never showed. */
+static void ssai_withdraw(struct server *x)
+{
+	for (size_t i = 0; i < x->nrecords; i++) {
+		if (!x->brk.pod.nslots ||
+		    x->records[i].splice_us != x->brk.pod.splice_us)
+			continue;
+		signal_drop(x, i);
+		signal_publish(x);
+		return;
+	}
+}
+
+static void report_aired(void *arg, const struct ads_capability *cap,
+			 const char *type)
+{
+	struct server *x = arg;
+
+	status(x, x->live_us, "{\"state\":\"aired\",\"capability\":\"%s\","
+	       "\"event\":\"%s\"}", cap->hex, type);
+}
+
+/* SSAI: this server plays the ads, so it reports them too, as they leave it
+ * and whoever is watching. The tracking endpoint counts these apart. */
+static void ssai_aired(struct server *x, int64_t ts)
+{
+	struct brk *b = &x->brk;
+	int64_t at = ts - b->pod.splice_us;
+
+	if (!b->pod.nslots || at <= b->aired_us)
+		return;
+	ads_pod_events(&b->pod, b->aired_us, at, report_aired, x);
+	b->aired_us = at;
 }
 
 /* ---- output -------------------------------------------------------------- */
@@ -383,6 +665,8 @@ static void on_live_frame(struct server *x, struct track *t,
 
 	t->has_in_group = true;
 	t->in_group = group;
+	if (t->kind == 0 && key)
+		note_key(x, ts);
 
 	if (t->kind == 0 && b->state == BRK_PENDING && key &&
 	    ts >= b->splice_us - KEYFRAME_TOLERANCE_US) {
@@ -403,6 +687,7 @@ static void on_live_frame(struct server *x, struct track *t,
 		fprintf(stderr, "break %u: ads from %.3f (%.0f ms after the "
 			"splice point) to about %.3f\n", b->event_id,
 			ms(ts) / 1000, ms(ts - b->splice_us), ms(b->end_us) / 1000);
+		ssai_signal(x, ts, next_cut(x, b->end_us));
 	}
 
 	if (b->state == BRK_ACTIVE && !t->returned) {
@@ -418,6 +703,9 @@ static void on_live_frame(struct server *x, struct track *t,
 			fprintf(stderr, "break %u: back to live at %.3f after "
 				"%.3f s of ads\n", b->event_id, ms(ts) / 1000,
 				ms(ts - b->start_us) / 1000);
+			ssai_signal(x, b->start_us, ts);
+			/* The pod may end with its last ad, just past this. */
+			ssai_aired(x, ts + KEYFRAME_TOLERANCE_US);
 		} else if (t->kind == 1 && b->return_us && ts >= b->return_us) {
 			emit_ads(x, t, b->return_us, false);
 			t->returned = true;
@@ -427,6 +715,8 @@ static void on_live_frame(struct server *x, struct track *t,
 			if (t->kind == 1 && b->return_us && b->return_us < until)
 				until = b->return_us;
 			emit_ads(x, t, until, true);
+			if (t->kind == 0)
+				ssai_aired(x, ts);
 			return;         /* the live frame is replaced */
 		}
 		if (t->returned) {
@@ -441,130 +731,6 @@ static void on_live_frame(struct server *x, struct track *t,
 }
 
 /* ---- cues ---------------------------------------------------------------- */
-
-/* One object of the ad-creative track: the array of every record held. */
-static moq_result_t sgai_publish(struct server *x)
-{
-	static char array[SIGNAL_RECORDS * (ADS_RECORD_MAX + 1) + 2];
-	size_t n = 0;
-
-	if (!x->creatives)
-		return MOQ_ERR_WRONG_STATE;
-	array[n++] = '[';
-	for (size_t i = 0; i < x->nrecords; i++) {
-		if (i)
-			array[n++] = ',';
-		memcpy(array + n, x->records[i].json, x->records[i].len);
-		n += x->records[i].len;
-	}
-	array[n++] = ']';
-	return moq_media_sender_write_event(x->tx, x->creatives,
-					    (const uint8_t *)array, n);
-}
-
-static void sgai_drop_oldest(struct server *x)
-{
-	x->nrecords--;
-	memmove(&x->records[0], &x->records[1],
-		x->nrecords * sizeof(x->records[0]));
-}
-
-/* The ads of a break: one after the other, round robin; the last one is cut
- * at the break end, where the player goes back to the live edge. */
-static void sgai_fill_pod(struct server *x, struct ads_pod *pod)
-{
-	int64_t at = 0;
-
-	while (at < pod->duration_us && pod->nslots < ADS_POD_SLOTS) {
-		const struct ad *ad = &x->ads[(x->next_ad + pod->nslots) %
-					      x->nads];
-		struct ads_slot *s = &pod->slots[pod->nslots++];
-
-		s->ad = ad->name;
-		s->start_us = at;
-		s->creative_us = ad->duration_us;
-		s->duration_us = ad->duration_us;
-		if (at + s->duration_us > pod->duration_us)
-			s->duration_us = pod->duration_us - at;
-		at += s->duration_us;
-	}
-	x->next_ad = (x->next_ad + 1) % x->nads;
-}
-
-/* Tell the monitor about the break. The tracking endpoint takes from here
- * which capabilities exist, and what each one stands for. */
-static void sgai_report(struct server *x, uint32_t id,
-			const struct ads_pod *pod)
-{
-	char caps[ADS_POD_SLOTS * 80];
-	size_t n = 0;
-
-	caps[0] = '\0';
-	for (size_t i = 0; i < pod->nslots && n < sizeof(caps); i++)
-		n += (size_t)snprintf(caps + n, sizeof(caps) - n,
-				      ",\"%s\":\"%s\"",
-				      pod->slots[i].cap.hex, pod->slots[i].ad);
-	status(x, pod->splice_us, "{\"state\":\"scheduled\",\"event_id\":%u,"
-	       "\"splice_ms\":%.0f,\"duration_ms\":%.0f,"
-	       "\"source\":\"" ADS_SIGNAL_TRACK "\","
-	       "\"capabilities\":{\"%s\":\"pod\"%s}}", id,
-	       ms(pod->splice_us), ms(pod->duration_us), pod->cap.hex, caps);
-}
-
-/*
- * SGAI: announce a break on the ad-creative track. The record says when the
- * break starts (the splice point, on the live clock), which ads fill it and
- * the tracking requests of each.
- */
-static void sgai_announce(struct server *x, uint32_t id, int64_t splice_us,
-			  int64_t end_us)
-{
-	struct ads_pod pod = {
-		.splice_us = splice_us,
-		.duration_us = end_us - splice_us,
-	};
-	struct signal_record *r;
-	moq_result_t rc;
-
-	if (x->has_sgai_last && x->sgai_last_id == id)
-		return;
-	sgai_fill_pod(x, &pod);
-	if (x->nrecords == SIGNAL_RECORDS)
-		sgai_drop_oldest(x);
-	r = &x->records[x->nrecords];
-	if (ads_pod_new_capabilities(&pod) == 0)
-		r->len = ads_pod_record(&pod, &x->signal, now_ms() / 1000,
-					r->json, sizeof(r->json));
-	else
-		r->len = 0;
-	if (!r->len) {
-		fprintf(stderr, "break %u: no record: too long, or the "
-			"signature failed\n", id);
-		return;
-	}
-	r->keep_until_us = end_us + SIGNAL_KEEP_US;
-	x->nrecords++;
-	x->has_sgai_last = true;
-	x->sgai_last_id = id;
-	x->breaks++;
-	rc = sgai_publish(x);
-	fprintf(stderr, "break %u: announced %.1f s ahead: %s%s%s\n", id,
-		ms(splice_us - x->live_us) / 1000, r->json,
-		rc == MOQ_OK ? "" : " -- not queued: ",
-		rc == MOQ_OK ? "" : moq_strerror(rc));
-	sgai_report(x, id, &pod);
-}
-
-/* Once a second: the records again, for late joiners. When the last one
- * goes, an empty array says so. */
-static void sgai_repeat(struct server *x)
-{
-	if (!x->nrecords)
-		return;
-	while (x->nrecords && x->records[0].keep_until_us <= x->live_us)
-		sgai_drop_oldest(x);
-	sgai_publish(x);
-}
 
 static void on_cue_now(struct server *x, const uint8_t *sec, size_t len,
 		       int64_t splice_us, const char *source)
@@ -623,14 +789,21 @@ static void on_cue_now(struct server *x, const uint8_t *sec, size_t len,
 		b->end_us = ticks ? splice_us + (int64_t)(ticks * 100 / 9)
 				  : splice_us + DEFAULT_BREAK_US;
 		b->first_ad = x->next_ad;
+		b->aired_us = -1;
 		x->next_ad = (x->next_ad + 1) % x->nads;
 		status(x, splice_us, "{\"state\":\"scheduled\",\"event_id\":%u,"
 		       "\"splice_ms\":%.0f,\"duration_ms\":%.0f,"
 		       "\"source\":\"%s\"}", b->event_id, ms(splice_us),
 		       ms(b->end_us - splice_us), source);
+		/* Past its splice point the break starts on the next keyframe:
+		 * the record waits to know which. */
+		if (splice_us >= x->live_us)
+			ssai_signal(x, next_cut(x, splice_us),
+				    next_cut(x, b->end_us));
 	} else if (scte35_is_break_end(&s)) {
 		if (b->state == BRK_PENDING && splice_us >= b->splice_us) {
 			b->state = BRK_IDLE;
+			ssai_withdraw(x);
 			status(x, splice_us, "{\"state\":\"cancelled\","
 			       "\"event_id\":%u,\"source\":\"%s\"}",
 			       b->event_id, source);
@@ -639,6 +812,7 @@ static void on_cue_now(struct server *x, const uint8_t *sec, size_t len,
 			fprintf(stderr, "cue (%s): break %u ends early at "
 				"%.3f\n", source, b->event_id,
 				ms(splice_us) / 1000);
+			ssai_signal(x, b->start_us, next_cut(x, b->end_us));
 		}
 	}
 }
@@ -817,7 +991,7 @@ static void on_track_event(struct server *x, const moq_media_track_event_t *ev)
 			"one; they rely on in-band SPS/PPS\n");
 	if (add_output_track(x, t, d) < 0)
 		return;
-	if (t->kind == 0 && x->sgai) {
+	if (t->kind == 0 && x->signals) {
 		moq_media_event_track_cfg_t ec = {
 			.struct_size = sizeof(ec),
 			.name = moq_bytes_cstr(ADS_SIGNAL_TRACK),
@@ -828,7 +1002,7 @@ static void on_track_event(struct server *x, const moq_media_track_event_t *ev)
 			x->tx, t->out, &ec, &x->creatives);
 
 		if (rc == MOQ_OK)
-			rc = sgai_publish(x);
+			rc = signal_publish(x);
 		fprintf(stderr, "ad creative signaling track %s: %s\n",
 			ADS_SIGNAL_TRACK,
 			rc == MOQ_OK ? "added" : moq_strerror(rc));
@@ -1118,7 +1292,7 @@ static int run(struct server *x)
 				return 1;
 		}
 		if (now_ms() - last_beat >= 1000) {
-			sgai_repeat(x);
+			signal_repeat(x);
 			heartbeat(x);
 			last_beat = now_ms();
 		}
@@ -1134,16 +1308,17 @@ static void usage(const char *prog)
 {
 	fprintf(stderr, "usage: %s URL IN_NS OUT_NS AD.mp4 [AD.mp4...] "
 		"[--insecure] [--source track|sei|emsg|any] [--monitor HOST:PORT] "
-		"[--sgai ADS_PREFIX --ads-relay URL --beacons URL "
-		"--click-through URL --sign-key KEY.pem --kid ID]\n",
+		"[--sign-key KEY.pem --kid ID --beacons URL --click-through URL "
+		"[--sgai ADS_PREFIX --ads-relay URL]]\n",
 		prog);
 }
 
-/* SGAI needs a key to sign with and names that a record can carry. */
-static int sgai_setup(struct server *x, const char *key, const char *kid)
+/* The records need a key to sign with and names that they can carry. */
+static int signal_setup(struct server *x, const char *key, const char *kid)
 {
 	if (!key || !kid) {
-		fprintf(stderr, "--sgai needs --sign-key and --kid\n");
+		fprintf(stderr, "the ad-creative track needs --sign-key and "
+			"--kid\n");
 		return -1;
 	}
 	if (!ads_signal_cfg_ok(&x->signal))
@@ -1218,7 +1393,8 @@ int main(int argc, char **argv)
 		usage(argv[0]);
 		return 2;
 	}
-	if (x.sgai && sgai_setup(&x, sign_key, kid) < 0)
+	x.signals = x.sgai || sign_key;
+	if (x.signals && signal_setup(&x, sign_key, kid) < 0)
 		return 2;
 
 	signal(SIGINT, on_signal);

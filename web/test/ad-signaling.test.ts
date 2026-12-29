@@ -8,6 +8,8 @@ import { canonicalize, verifyRecord } from '../src/record-sig.js';
 import { BeaconSender, EventTracker } from '../src/tracking.js';
 // @ts-expect-error plain JavaScript, shared with the dev server
 import { beaconEndpoint } from '../beacons.mjs';
+import { FailureReporter } from '../src/failure-report.js';
+import { fillMacros } from '../vendors.mjs';
 
 type Rec = Record<string, unknown>;
 const load = (name: string): Rec => JSON.parse(readFileSync(new URL(`./vectors/${name}.json`, import.meta.url), 'utf8')) as Rec;
@@ -196,5 +198,66 @@ describe('beacons', () => {
     expect(get(a, 'ffffffffffffffff')).toBe(404);
     expect([get('forged.x'), get(`x${a}`), get('')]).toEqual([403, 403, 403]);
     expect(e.receive('/etc/passwd')).toBe(400);
+  });
+
+  it('counts viewers apart from the server, and holds one set of vendor requests for each', () => {
+    const e = beaconEndpoint(() => {});
+    const pod = 'aaaaaaaaaaaaaaaa', ad = 'bbbbbbbbbbbbbbbb', a = e.newClientId() as string, b = e.newClientId() as string;
+    e.issue({ [pod]: 'pod', [ad]: 'ad2' }, Date.now(), 'ch/one', 1000);
+    for (const cid of [a, a, b]) e.receive(`/c/${ad}/impression?cid=${cid}&ts=1`, 'UA/1 (x)');
+    e.receive(`/c/${pod}/podStart?cid=${a}&ts=1`);
+    e.aired(ad, 'impression');
+    e.aired('ffffffffffffffff', 'impression');
+    const s = e.stats('ch/one');
+    expect(s.events['impression']).toEqual({ requests: 3, viewers: 2, server: 1, held: 16 });
+    expect(s.events['podStart']).toEqual({ requests: 1, viewers: 1, server: 0, held: 0 });
+    expect(s.breaks[0]!.rows.map((r) => [r.index, r.name])).toEqual([[-1, 'pod'], [0, 'ad2']]);
+    const held = s.recent.find((r) => r.event === 'impression' && r.held)!.example as string;
+    expect(held).toMatch(/&ad=urn%3Acom%3Aexample%3Aads%3Aid%20ad2&pos=1&t=1970-01-01T00%3A00%3A00\.001Z&cb=\d{8}&ua=UA%2F1%20\(x\)$/);
+    expect(e.stats('ch/two').events).toEqual({});
+    e.reset();
+    expect(e.stats(null).events).toEqual({});
+    expect(e.receive(`/c/${ad}/start?cid=${a}`)).toBe(204);
+  });
+
+  it('fills in the VAST macros it knows, and says so of the rest', () => {
+    expect(fillMacros('https://v.example/?a=[A]&b=[GDPRCONSENT]', { A: 'x y&z' })).toBe('https://v.example/?a=x%20y%26z&b=-1');
+  });
+
+  it('takes failure reports from known clients, up to a limit', () => {
+    const e = beaconEndpoint(() => {});
+    const cid = e.newClientId() as string;
+    const say = (code: string, who = cid): number => e.receive(`/sig?channel=ch&code=${code}&cid=${who}`) as number;
+    expect([say('BadSignature'), say('<b>'), say('Stale', 'forged.x')]).toEqual([204, 204, 403]);
+    for (let i = 0; i < 48; i++) say('Stale');
+    expect(say('Stale')).toBe(429);
+    expect(e.stats('').reports).toMatchObject({ total: 50, dropped: 1, byCode: { BadSignature: 1, Other: 1, Stale: 48 } });
+  });
+
+  it('says what became of each request, and sends none when it only observes', async () => {
+    const asked = vi.fn((url: string) => Promise.resolve(new Response(null, { status: url.includes('/bad') ? 404 : 204 })));
+    vi.stubGlobal('fetch', asked);
+    const got: string[] = [];
+    const make = (observe: boolean) => new BeaconSender(
+      { clientId: 'me.x', authorities: { 'https://b.example': '/api' }, observe }, () => {}, (o) => got.push(`${o.type} ${o.result}`));
+    const events = [['ok', 'https://b.example/ok'], ['bad', 'https://b.example/bad'], ['evil', 'https://evil.example/']] as const;
+    for (const [type, url] of events) make(false).send({ type, urls: [url] });
+    await vi.waitFor(() => expect(got.sort()).toEqual(['bad failed', 'evil blocked', 'ok sent']));
+    got.length = 0;
+    for (const [type, url] of events) make(true).send({ type, urls: [url] });
+    expect(got).toEqual(['ok observed', 'bad observed', 'evil blocked']);
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports each refused record once, whatever the track repeats', () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', (url: string) => { asked.push(url); return Promise.resolve(new Response()); });
+    const r = new FailureReporter('/api/beacons/sig', 'ads/live/x', 'me.x');
+    for (const m of [1, 1, 2]) r.report({ code: 'Stale', reason: 'old', kid: 'k', m });
+    r.report({ code: 'TrackAbsent', reason: 'none' });
+    expect(asked[0]).toBe('/api/beacons/sig?channel=ads%2Flive%2Fx&code=Stale&kid=k&m=1&cid=me.x');
+    expect([asked.length, r.count]).toEqual([3, 3]);
+    for (let m = 0; m < 80; m++) r.report({ code: 'Stale', reason: 'old', m });
+    expect(asked.length).toBe(50);
   });
 });

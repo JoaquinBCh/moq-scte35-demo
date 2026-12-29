@@ -63,6 +63,12 @@ export class EventTracker {
     for (const e of this.due()) if (e.at <= this.durationMs) this.once(e.event);
   }
 
+  /** The next event to come, with the media at @p positionMs. */
+  next(positionMs: number): { readonly type: string; readonly inMs: number } | null {
+    const e = this.due().find(({ event, at }) => at <= this.durationMs && !this.fired.has(this.key(event)));
+    return e ? { type: e.event.type, inMs: Math.max(0, e.at - positionMs) } : null;
+  }
+
   /** The viewer or the player did something. */
   action(type: string): void {
     for (const e of this.events) {
@@ -91,6 +97,22 @@ export class EventTracker {
   }
 }
 
+/** Resolve $remote fields at a random time within this. */
+const REMOTE_SPREAD_MS = 1500;
+
+/** $remote.tracking: the events are behind a URL. A whole audience gets the
+ *  record at once, so each player asks at a random time. */
+export function resolveRemote(
+  url: string | undefined, tracker: EventTracker, beacons: BeaconSender, log: (msg: string) => void,
+): void {
+  if (url === undefined) return;
+  window.setTimeout(() => {
+    beacons.fetchEvents(url)
+      .then((events) => tracker.replace(events))
+      .catch((err: unknown) => log(`$remote.tracking: ${(err as Error).message}`));
+  }, Math.random() * REMOTE_SPREAD_MS);
+}
+
 function until(ms: number): Promise<void> | void {
   const wait = ms - Date.now();
   if (wait > 0) return new Promise((done) => { setTimeout(done, wait); });
@@ -105,13 +127,28 @@ export interface BeaconProvision {
   readonly authorities: Readonly<Record<string, string | null>>;
   /** Spread the requests of an audience over this long. */
   readonly jitterMs?: number;
+  /** Do everything but the requests. */
+  readonly observe?: boolean;
+}
+
+/** What became of a request. */
+export interface Outcome {
+  readonly type: string;
+  /** When the event happened. */
+  readonly at: number;
+  readonly delayMs: number;
+  /** blocked: its host is not one of the channel's. observed: not sent. */
+  readonly result: 'sent' | 'failed' | 'blocked' | 'observed';
 }
 
 export class BeaconSender {
   /** The requests still to make, in the order of their events. */
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly o: BeaconProvision, private readonly log: (msg: string) => void) {}
+  constructor(
+    private readonly o: BeaconProvision, private readonly log: (msg: string) => void,
+    private readonly onOutcome: (o: Outcome) => void = () => {},
+  ) {}
 
   /** The request for a record's URL, or null when its host is not allowed. */
   resolve(url: string, extra: Readonly<Record<string, string>> = {}): string | null {
@@ -128,18 +165,29 @@ export class BeaconSender {
    *  overtakes an earlier one: podStart goes first and podEnd last (SVTA
    *  2053-1, 4.3.2). */
   send(event: TrackingEvent): void {
-    const ts = String(Date.now());
+    const at = Date.now();
+    const tell = (result: Outcome['result']): void =>
+      this.onOutcome({ type: event.type, at, delayMs: Date.now() - at, result });
     for (const url of event.urls) {
-      const target = this.resolve(url, { ts });
+      const target = this.resolve(url, { ts: String(at) });
       if (target === null) {
         this.log(`${event.type}: ${new URL(url).host} is not a tracking host of this channel, not requested`);
+        tell('blocked');
         continue;
       }
-      const due = Date.now() + Math.random() * (this.o.jitterMs ?? 0);
+      if (this.o.observe) {
+        tell('observed');
+        continue;
+      }
+      const due = at + Math.random() * (this.o.jitterMs ?? 0);
+      const failed = (why: string): void => {
+        this.log(`${event.type}: ${why}`);
+        tell('failed');
+      };
       this.queue = this.queue.then(() => until(due)).then(() => {
         fetch(target, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', keepalive: true })
-          .then((r) => { if (r.type !== 'opaque' && !r.ok) this.log(`${event.type}: the endpoint answered ${r.status}`); })
-          .catch((err: unknown) => this.log(`${event.type}: ${(err as Error).message}`));
+          .then((r) => { if (r.type !== 'opaque' && !r.ok) failed(`the endpoint answered ${r.status}`); else tell('sent'); })
+          .catch((err: unknown) => failed((err as Error).message));
       });
     }
   }

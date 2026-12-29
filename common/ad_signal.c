@@ -23,32 +23,33 @@ enum { ON_ACTION = -1, AT_START = 0, AT_END = 4, AT_PROGRESS };
 struct event {
 	const char *type;               /* SVTA 2053 name, and the URL's end */
 	int when;
+	bool sgai_only;                 /* a stitched live ad has no such event */
 };
 
 /* The 19 types of SVTA 2053, between these two tables. */
 static const struct event slot_events[] = {
-	{ "loaded", ON_ACTION },
-	{ "impression", AT_START },
-	{ "start", AT_START },
-	{ "progress", AT_PROGRESS },
-	{ "firstQuartile", 1 },
-	{ "midpoint", 2 },
-	{ "thirdQuartile", 3 },
-	{ "complete", AT_END },
-	{ "mute", ON_ACTION },
-	{ "unmute", ON_ACTION },
-	{ "pause", ON_ACTION },
-	{ "resume", ON_ACTION },
-	{ "skip", ON_ACTION },
-	{ "playerExpand", ON_ACTION },
-	{ "playerCollapse", ON_ACTION },
-	{ "clickTracking", ON_ACTION },
-	{ "error", ON_ACTION },
+	{ "loaded", ON_ACTION, false },
+	{ "impression", AT_START, false },
+	{ "start", AT_START, false },
+	{ "progress", AT_PROGRESS, false },
+	{ "firstQuartile", 1, false },
+	{ "midpoint", 2, false },
+	{ "thirdQuartile", 3, false },
+	{ "complete", AT_END, false },
+	{ "mute", ON_ACTION, false },
+	{ "unmute", ON_ACTION, false },
+	{ "pause", ON_ACTION, true },
+	{ "resume", ON_ACTION, true },
+	{ "skip", ON_ACTION, true },
+	{ "playerExpand", ON_ACTION, false },
+	{ "playerCollapse", ON_ACTION, false },
+	{ "clickTracking", ON_ACTION, false },
+	{ "error", ON_ACTION, false },
 };
 
 static const struct event pod_events[] = {
-	{ "podStart", AT_START },
-	{ "podEnd", AT_END },
+	{ "podStart", AT_START, false },
+	{ "podEnd", AT_END, false },
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -59,6 +60,12 @@ struct text {
 	size_t len;
 	bool full;
 };
+
+/* The player gets the ads itself, instead of finding them in the stream. */
+static bool is_sgai(const struct ads_signal_cfg *cfg)
+{
+	return cfg->relay != NULL;
+}
 
 static void put(struct text *t, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
@@ -111,11 +118,28 @@ static void put_event(struct text *t, const struct ads_signal_cfg *cfg,
 	    cfg->beacons, cap->hex, type);
 }
 
+enum { NO_TIME = -1, NEVER = -2 };
+
+/* When an event of @s happens, from the start of the ad. An ad that the break
+ * end cuts never gets to those past the cut, "complete" among them. */
+static int64_t slot_event_at(const struct ads_slot *s, const struct event *e)
+{
+	bool whole = s->creative_us <= s->duration_us;
+	int64_t at;
+
+	if (e->when == ON_ACTION)
+		return NO_TIME;
+	if (e->when == AT_END)
+		return whole ? s->duration_us : NEVER;
+	at = e->when == AT_PROGRESS ? PROGRESS_OFFSET_US
+				    : e->when * s->creative_us / 4;
+	return at < s->duration_us ? at : NEVER;
+}
+
 /*
  * The events of a slot. A receiver takes the quartiles from the slot's
  * length. That is wrong for a creative that the break end cuts: there each
- * one carries its real offset, and those past the cut are left out. An ad
- * that was cut never reports "complete".
+ * one carries its real offset.
  */
 static void put_slot_tracking(struct text *t, const struct ads_signal_cfg *cfg,
 			      const struct ads_slot *s)
@@ -125,14 +149,13 @@ static void put_slot_tracking(struct text *t, const struct ads_signal_cfg *cfg,
 	put(t, "\"tracking\":[");
 	for (size_t i = 0; i < COUNT(slot_events); i++) {
 		const struct event *e = &slot_events[i];
-		int64_t at = e->when == AT_PROGRESS
-			     ? PROGRESS_OFFSET_US
-			     : e->when * s->creative_us / 4;
+		int64_t at = slot_event_at(s, e);
+		bool say = e->when == AT_PROGRESS ||
+			   (cut && e->when > AT_START);
 
-		if (e->when <= AT_START || (!cut && e->when <= AT_END))
-			put_event(t, cfg, &s->cap, e->type, -1);
-		else if (at < s->duration_us)
-			put_event(t, cfg, &s->cap, e->type, at);
+		if (at == NEVER || (e->sgai_only && !is_sgai(cfg)))
+			continue;
+		put_event(t, cfg, &s->cap, e->type, say ? at : -1);
 	}
 	put(t, "]");
 }
@@ -153,11 +176,14 @@ static void put_slot(struct text *t, const struct ads_signal_cfg *cfg,
 	put(t, "{\"clickThrough\":\"%s\",\"duration\":", cfg->click_through);
 	put_seconds(t, s->duration_us);
 	put(t, ",\"identifiers\":[{\"scheme\":\"urn:com:example:ads:id\","
-	       "\"value\":\"%s\"}],\"media\":[{\"id\":\"%s\","
-	       "\"type\":\"application/moqt\",\"uri\":\"", s->ad, s->ad);
-	put_msf_url(t, cfg, s->ad);
-	put(t, "\"}]");
-	if (s->duration_us > SKIP_OFFSET_US) {
+	       "\"value\":\"%s\"}]", s->ad);
+	if (is_sgai(cfg)) {
+		put(t, ",\"media\":[{\"id\":\"%s\","
+		       "\"type\":\"application/moqt\",\"uri\":\"", s->ad);
+		put_msf_url(t, cfg, s->ad);
+		put(t, "\"}]");
+	}
+	if (is_sgai(cfg) && s->duration_us > SKIP_OFFSET_US) {
 		put(t, ",\"skipOffset\":");
 		put_seconds(t, SKIP_OFFSET_US);
 	}
@@ -193,12 +219,15 @@ static bool url_ok(const char *what, const char *url, const char *scheme)
 
 int ads_signal_cfg_ok(const struct ads_signal_cfg *cfg)
 {
-	if (!cfg->ns_prefix || !only(cfg->ns_prefix, NAME_CHARS "/")) {
-		fprintf(stderr, "bad ads namespace\n");
-		return 0;
+	if (cfg->ns_prefix || cfg->relay) {
+		if (!cfg->ns_prefix || !only(cfg->ns_prefix, NAME_CHARS "/")) {
+			fprintf(stderr, "bad ads namespace\n");
+			return 0;
+		}
+		if (!url_ok("relay", cfg->relay, "moqt://"))
+			return 0;
 	}
-	return url_ok("relay", cfg->relay, "moqt://") &&
-	       url_ok("beacons", cfg->beacons, "https://") &&
+	return url_ok("beacons", cfg->beacons, "https://") &&
 	       url_ok("click-through", cfg->click_through, "https://");
 }
 
@@ -233,8 +262,10 @@ size_t ads_pod_record(const struct ads_pod *pod,
 	put(&t, "{\"M\":%" PRId64 ",\"data\":{\"payload\":[{\"duration\":",
 	    pod->splice_us / 1000);
 	put_seconds(&t, pod->duration_us);
-	put(&t, ",\"extensions\":{\"org.openmoq\":{\"resume\":\"live\"}},"
-		"\"slots\":[");
+	if (is_sgai(cfg))
+		put(&t, ",\"extensions\":{\"org.openmoq\":"
+			"{\"resume\":\"live\"}}");
+	put(&t, ",\"slots\":[");
 	for (size_t i = 0; i < pod->nslots; i++) {
 		if (i)
 			put(&t, ",");
@@ -253,4 +284,26 @@ size_t ads_pod_record(const struct ads_pod *pod,
 	t.len--;
 	put(&t, ",\"sig\":\"%s\"}", sig);
 	return t.full ? 0 : t.len;
+}
+
+void ads_pod_events(const struct ads_pod *pod, int64_t from_us, int64_t to_us,
+		    ads_event_fn fn, void *arg)
+{
+	if (from_us < 0 && to_us >= 0)
+		fn(arg, &pod->cap, "podStart");
+	for (size_t i = 0; i < pod->nslots; i++) {
+		const struct ads_slot *s = &pod->slots[i];
+
+		for (size_t j = 0; j < COUNT(slot_events); j++) {
+			int64_t at = slot_event_at(s, &slot_events[j]);
+
+			if (at < 0)
+				continue;
+			at += s->start_us;
+			if (at > from_us && at <= to_us)
+				fn(arg, &s->cap, slot_events[j].type);
+		}
+	}
+	if (pod->duration_us > from_us && pod->duration_us <= to_us)
+		fn(arg, &pod->cap, "podEnd");
 }

@@ -34,7 +34,7 @@ target_include_directories(ads_ad_media PUBLIC common ${LIBAV_INCLUDE_DIRS})
 target_link_libraries(ads_ad_media PUBLIC ${LIBAV_LDFLAGS})
 target_compile_options(ads_ad_media PRIVATE -Wall -Wextra -Wpedantic)
 
-# SGAI: the signed records of the ad-creative track.
+# The signed records of the ad-creative track.
 pkg_check_modules(CRYPTO REQUIRED libcrypto)
 add_library(ads_signal STATIC common/ad_signal.c common/record_sig.c)
 target_include_directories(ads_signal PUBLIC common ${CRYPTO_INCLUDE_DIRS})
