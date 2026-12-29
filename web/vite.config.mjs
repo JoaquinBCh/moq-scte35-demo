@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import dgram from 'node:dgram';
+import { beaconEndpoint } from './beacons.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const playa = process.env.PLAYA_DIR ?? resolve(here, '../deps/moq-playa');
@@ -15,18 +16,55 @@ const certHashFile = process.env.RELAY_CERT_SHA256
 
 const monitorPort = Number(process.env.MONITOR_PORT ?? 5040);
 
-/** Dev-server API: the relay settings, and the ssai-server's state (JSON over
- *  UDP) relayed to the page as Server-Sent Events. It never goes through MOQ
- *  to the player. */
+/** The channel whose records the page verifies, and its key set. */
+const channel = 'ads-live-sgai';
+const signDir = process.env.SIGN_DIR ?? resolve(here, '../build/keys');
+/** Records name this host; no such host exists, so the page sends the
+ *  requests here instead. A real endpoint gets them itself. */
+const demoBeacons = 'https://beacons.example';
+const beaconsOrigin = new URL(process.env.BEACONS_URL ?? demoBeacons).origin;
+
+/** What a player needs to act on the ad creative signaling records, given
+ *  outside MOQ: the keys, its pseudonym and where tracking may go. */
+function adSignaling(beacons) {
+  let keys = [], kid;
+  try {
+    ({ keys } = JSON.parse(readFileSync(resolve(signDir, `${channel}.jwks.json`), 'utf8')));
+    kid = readFileSync(resolve(signDir, `${channel}.kid`), 'utf8').trim();
+  } catch { /* no key yet: every record is refused */ }
+  return {
+    keys: { keys, kid, maxAgeSec: 600, clockSkewSec: 30 },
+    beacons: {
+      clientId: beacons.newClientId(),
+      authorities: { [beaconsOrigin]: beaconsOrigin === demoBeacons ? '/api/beacons' : null },
+      jitterMs: 300,
+    },
+  };
+}
+
+/** Dev-server API: the relay settings, the tracking endpoint, and the
+ *  servers' state (JSON over UDP) relayed to the page as Server-Sent Events.
+ *  None of it goes through MOQ to the player. */
 function demoApi() {
   const clients = new Set();
   const recent = [];
+  const beacons = beaconEndpoint((beacon) => {
+    for (const res of clients) res.write(`event: beacon\ndata: ${JSON.stringify(beacon)}\n\n`);
+  });
   const monitor = dgram.createSocket('udp4');
   monitor.on('message', (msg) => {
     const line = msg.toString('utf8').replace(/\n/g, ' ');
     if (!line.includes('"tick"')) {
       recent.push(line);
       if (recent.length > 50) recent.shift();
+    }
+    if (line.includes('"capabilities"')) {
+      try {
+        const { data } = JSON.parse(line);
+        beacons.issue(data.capabilities, data.splice_ms + data.duration_ms);
+      } catch (err) {
+        console.error(`monitor: ${err.message}`);
+      }
     }
     for (const res of clients) res.write(`data: ${line}\n\n`);
   });
@@ -46,11 +84,13 @@ function demoApi() {
         clients.add(res);
         req.on('close', () => clients.delete(res));
       });
+      server.middlewares.use('/api/beacons', beacons.middleware);
       server.middlewares.use('/api/config', (_req, res) => {
         let certHash = '';
         try { certHash = readFileSync(certHashFile, 'utf8').trim(); } catch { /* none */ }
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ relayUrl, certHash }));
+        res.setHeader('cache-control', 'no-store');
+        res.end(JSON.stringify({ relayUrl, certHash, adSignaling: adSignaling(beacons) }));
       });
     },
   };
@@ -70,7 +110,9 @@ export default {
       '@openmoq/transport': pkg('transport'),
       '@openmoq/webtransport/stats': pkg('webtransport', 'stats.ts'),
       '@openmoq/webtransport': pkg('webtransport'),
-      '@openmoq/msf': pkg('msf'),
+      // The page's own layer over the package: it keeps the records whole.
+      '@openmoq/msf-original': pkg('msf'),
+      '@openmoq/msf': resolve(here, 'src/msf-records.ts'),
       '@openmoq/loc': pkg('loc'),
       '@openmoq/locmaf': pkg('locmaf'),
       '@openmoq/playback': pkg('playback'),

@@ -12,6 +12,7 @@ SYS_FFMPEG="${SYS_FFMPEG:-ffmpeg}"
 TOOLS="$BUILD/tools"
 MOQX_BIN="${MOQX_BIN:-$BUILD/moqx/bin/moqx}"
 CERT_DIR="$BUILD/cert"
+SIGN_DIR="$BUILD/keys"
 TSDUCK="$BUILD/tsduck"
 
 RELAY_HOST="${RELAY_HOST:-localhost}"
@@ -21,6 +22,13 @@ RELAY_URL="${RELAY_URL:-moqt://localhost:$RELAY_PORT/moq-relay}"
 RELAY_WT_URL="${RELAY_WT_URL:-https://$RELAY_HOST:$RELAY_PORT/moq-relay}"
 WEB_PORT="${WEB_PORT:-5180}"
 MONITOR_PORT="${MONITOR_PORT:-5040}"
+
+# Where the SGAI records send the tracking requests. The default never
+# leaves the demo: the page hands requests for that host to its own server
+# (/api/beacons). Set it to a real https endpoint to use that instead.
+BEACONS_URL="${BEACONS_URL:-https://beacons.example}"
+# The page that a click on an ad opens.
+CLICK_URL="${CLICK_URL:-https://example.com/}"
 
 SOURCE_URL="${SOURCE_URL:-https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_30fps_normal.mp4.zip}"
 SOURCE_MP4="${SOURCE_MP4:-$ASSETS/source/bbb_sunflower_1080p_30fps_normal.mp4}"

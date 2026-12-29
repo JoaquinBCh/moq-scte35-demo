@@ -12,6 +12,15 @@
  *                       (default any)
  *   --monitor HOST:PORT send each state change as a JSON datagram (UDP) to
  *                       a monitoring endpoint (default none)
+ *   --sgai PREFIX       server-guided insertion: the live goes out untouched,
+ *                       plus an "ad-creative" track with a signed record per
+ *                       break (common/ad_signal.h). The ads are the
+ *                       broadcasts PREFIX/<name>. With:
+ *     --ads-relay URL     the relay of the ads, as players reach it (moqt)
+ *     --beacons URL       where the tracking requests go (https)
+ *     --click-through URL the page that a click on an ad opens (https)
+ *     --sign-key KEY.pem  Ed25519 private key that signs the records
+ *     --kid ID            the key's name in the player's key set
  *
  * Cue sources:
  *   track  the SCTE-35 event timeline (eventType urn:scte:scte35:2022:bin):
@@ -48,6 +57,8 @@
 #include <scte35/scte35.h>
 
 #include "ad_media.h"
+#include "ad_signal.h"
+#include "record_sig.h"
 #include "scte35_inband.h"
 
 #include <inttypes.h>
@@ -74,9 +85,8 @@
 #define KEYFRAME_TOLERANCE_US 200000
 #define CLOCK_SETTLE_US  1500000      /* CMAF input: clock anchoring window */
 #define SCTE35_EVENT_TYPE "urn:scte:scte35:2022:bin"
-#define INSERTION_TRACK "insertions"
-#define INSERTION_EVENT_TYPE "org.openmoq.insertion.v1"
-#define INSERTION_MAX 4096
+#define SIGNAL_RECORDS   4            /* breaks on the ad-creative track */
+#define SIGNAL_KEEP_US   10000000     /* a record stays this long after its break */
 
 static volatile sig_atomic_t stop;
 
@@ -141,17 +151,22 @@ struct server {
 	moq_media_sender_t *tx;
 	bool use_track, use_sei, use_emsg;
 	/* SGAI: the live goes out untouched and each break is announced on
-	 * an insertion timeline; the player plays the ads itself. */
-	const char *sgai_prefix;        /* ads namespace prefix, NULL: SSAI */
-	moq_media_track_t *insertions;
+	 * an ad creative signaling timeline; the player plays the ads itself. */
+	bool sgai;
+	struct ads_signal_cfg signal;
+	struct ads_signer *signer;      /* owned */
+	moq_media_track_t *creatives;
 	bool has_sgai_last;
 	uint32_t sgai_last_id;          /* the cue repeats: announce it once */
-	/* The record of the break announced last, repeated every second until
-	 * the break is over: a player that subscribes to the timeline gets the
-	 * records written from then on, not the ones before. */
-	char sgai_rec[INSERTION_MAX];
-	size_t sgai_rec_len;
-	int64_t sgai_end_us;
+	/* The breaks a player can still need, oldest first. Every object of the
+	 * track holds them all (4.1 of the draft) and it repeats each second: a
+	 * player that subscribes gets what is written from then on. */
+	struct signal_record {
+		int64_t keep_until_us;
+		size_t len;
+		char json[ADS_RECORD_MAX];
+	} records[SIGNAL_RECORDS];
+	size_t nrecords;
 	uint64_t sei_stripped;
 	bool catalog_ready;
 	bool input_ended;
@@ -427,78 +442,128 @@ static void on_live_frame(struct server *x, struct track *t,
 
 /* ---- cues ---------------------------------------------------------------- */
 
+/* One object of the ad-creative track: the array of every record held. */
+static moq_result_t sgai_publish(struct server *x)
+{
+	static char array[SIGNAL_RECORDS * (ADS_RECORD_MAX + 1) + 2];
+	size_t n = 0;
+
+	if (!x->creatives)
+		return MOQ_ERR_WRONG_STATE;
+	array[n++] = '[';
+	for (size_t i = 0; i < x->nrecords; i++) {
+		if (i)
+			array[n++] = ',';
+		memcpy(array + n, x->records[i].json, x->records[i].len);
+		n += x->records[i].len;
+	}
+	array[n++] = ']';
+	return moq_media_sender_write_event(x->tx, x->creatives,
+					    (const uint8_t *)array, n);
+}
+
+static void sgai_drop_oldest(struct server *x)
+{
+	x->nrecords--;
+	memmove(&x->records[0], &x->records[1],
+		x->nrecords * sizeof(x->records[0]));
+}
+
+/* The ads of a break: one after the other, round robin; the last one is cut
+ * at the break end, where the player goes back to the live edge. */
+static void sgai_fill_pod(struct server *x, struct ads_pod *pod)
+{
+	int64_t at = 0;
+
+	while (at < pod->duration_us && pod->nslots < ADS_POD_SLOTS) {
+		const struct ad *ad = &x->ads[(x->next_ad + pod->nslots) %
+					      x->nads];
+		struct ads_slot *s = &pod->slots[pod->nslots++];
+
+		s->ad = ad->name;
+		s->start_us = at;
+		s->creative_us = ad->duration_us;
+		s->duration_us = ad->duration_us;
+		if (at + s->duration_us > pod->duration_us)
+			s->duration_us = pod->duration_us - at;
+		at += s->duration_us;
+	}
+	x->next_ad = (x->next_ad + 1) % x->nads;
+}
+
+/* Tell the monitor about the break. The tracking endpoint takes from here
+ * which capabilities exist, and what each one stands for. */
+static void sgai_report(struct server *x, uint32_t id,
+			const struct ads_pod *pod)
+{
+	char caps[ADS_POD_SLOTS * 80];
+	size_t n = 0;
+
+	caps[0] = '\0';
+	for (size_t i = 0; i < pod->nslots && n < sizeof(caps); i++)
+		n += (size_t)snprintf(caps + n, sizeof(caps) - n,
+				      ",\"%s\":\"%s\"",
+				      pod->slots[i].cap.hex, pod->slots[i].ad);
+	status(x, pod->splice_us, "{\"state\":\"scheduled\",\"event_id\":%u,"
+	       "\"splice_ms\":%.0f,\"duration_ms\":%.0f,"
+	       "\"source\":\"" ADS_SIGNAL_TRACK "\","
+	       "\"capabilities\":{\"%s\":\"pod\"%s}}", id,
+	       ms(pod->splice_us), ms(pod->duration_us), pod->cap.hex, caps);
+}
+
 /*
- * SGAI: announce a break on the insertion timeline. The record says when
- * the break starts (the splice point, on the live clock), how long it lasts
- * and which ads fill it, each a live broadcast that the ad-origin starts at
- * its slot. The ads follow each other round robin; the last one is cut at
- * the break end, where the player goes back to the live edge.
+ * SGAI: announce a break on the ad-creative track. The record says when the
+ * break starts (the splice point, on the live clock), which ads fill it and
+ * the tracking requests of each.
  */
 static void sgai_announce(struct server *x, uint32_t id, int64_t splice_us,
 			  int64_t end_us)
 {
-	char rec[INSERTION_MAX];
-	int64_t at = splice_us;
-	size_t n;
+	struct ads_pod pod = {
+		.splice_us = splice_us,
+		.duration_us = end_us - splice_us,
+	};
+	struct signal_record *r;
 	moq_result_t rc;
 
 	if (x->has_sgai_last && x->sgai_last_id == id)
 		return;
-	n = snprintf(rec, sizeof(rec), "[{\"M\":%" PRId64 ",\"data\":{"
-		     "\"id\":%u,\"durationMs\":%" PRId64 ",\"resume\":"
-		     "\"live\",\"assets\":[", splice_us / 1000, id,
-		     (end_us - splice_us) / 1000);
-	for (unsigned i = 0; at < end_us && n < sizeof(rec); i++) {
-		const struct ad *ad = &x->ads[(x->next_ad + i) % x->nads];
-		int64_t len_us = ad->duration_us;
-
-		if (at + len_us > end_us)
-			len_us = end_us - at;
-		n += snprintf(rec + n, sizeof(rec) - n, "%s{\"namespace\":"
-			      "\"%s/%s\",\"startMs\":%" PRId64 ","
-			      "\"durationMs\":%" PRId64 "}", i ? "," : "",
-			      x->sgai_prefix, ad->name, at / 1000,
-			      len_us / 1000);
-		at += len_us;
-	}
-	if (n < sizeof(rec))
-		n += snprintf(rec + n, sizeof(rec) - n, "]}}]");
-	if (n >= sizeof(rec)) {
-		fprintf(stderr, "break %u: insertion record too long\n", id);
+	sgai_fill_pod(x, &pod);
+	if (x->nrecords == SIGNAL_RECORDS)
+		sgai_drop_oldest(x);
+	r = &x->records[x->nrecords];
+	if (ads_pod_new_capabilities(&pod) == 0)
+		r->len = ads_pod_record(&pod, &x->signal, now_ms() / 1000,
+					r->json, sizeof(r->json));
+	else
+		r->len = 0;
+	if (!r->len) {
+		fprintf(stderr, "break %u: no record: too long, or the "
+			"signature failed\n", id);
 		return;
 	}
-	x->next_ad = (x->next_ad + 1) % x->nads;
+	r->keep_until_us = end_us + SIGNAL_KEEP_US;
+	x->nrecords++;
 	x->has_sgai_last = true;
 	x->sgai_last_id = id;
 	x->breaks++;
-	memcpy(x->sgai_rec, rec, n);
-	x->sgai_rec_len = n;
-	x->sgai_end_us = end_us;
-	rc = x->insertions ? moq_media_sender_write_event(
-		x->tx, x->insertions, (const uint8_t *)rec, n)
-			      : MOQ_ERR_WRONG_STATE;
+	rc = sgai_publish(x);
 	fprintf(stderr, "break %u: announced %.1f s ahead: %s%s%s\n", id,
-		ms(splice_us - x->live_us) / 1000, rec,
+		ms(splice_us - x->live_us) / 1000, r->json,
 		rc == MOQ_OK ? "" : " -- not queued: ",
 		rc == MOQ_OK ? "" : moq_strerror(rc));
-	status(x, splice_us, "{\"state\":\"scheduled\",\"event_id\":%u,"
-	       "\"splice_ms\":%.0f,\"duration_ms\":%.0f,"
-	       "\"source\":\"insertion\"}", id, ms(splice_us),
-	       ms(end_us - splice_us));
+	sgai_report(x, id, &pod);
 }
 
-/* Once a second: the pending or running break, again, for late joiners. */
+/* Once a second: the records again, for late joiners. When the last one
+ * goes, an empty array says so. */
 static void sgai_repeat(struct server *x)
 {
-	if (!x->insertions || !x->sgai_rec_len)
+	if (!x->nrecords)
 		return;
-	if (x->live_us >= x->sgai_end_us) {
-		x->sgai_rec_len = 0;
-		return;
-	}
-	moq_media_sender_write_event(x->tx, x->insertions,
-				     (const uint8_t *)x->sgai_rec,
-				     x->sgai_rec_len);
+	while (x->nrecords && x->records[0].keep_until_us <= x->live_us)
+		sgai_drop_oldest(x);
+	sgai_publish(x);
 }
 
 static void on_cue_now(struct server *x, const uint8_t *sec, size_t len,
@@ -533,7 +598,7 @@ static void on_cue_now(struct server *x, const uint8_t *sec, size_t len,
 			x->stale++;     /* that break is already over */
 			return;
 		}
-		if (x->sgai_prefix) {
+		if (x->sgai) {
 			uint32_t id = s.command_type == SCTE35_CMD_SPLICE_INSERT
 				      ? s.insert.event_id
 				      : s.seg_count ? s.seg[0].event_id : 0;
@@ -752,17 +817,20 @@ static void on_track_event(struct server *x, const moq_media_track_event_t *ev)
 			"one; they rely on in-band SPS/PPS\n");
 	if (add_output_track(x, t, d) < 0)
 		return;
-	if (t->kind == 0 && x->sgai_prefix) {
+	if (t->kind == 0 && x->sgai) {
 		moq_media_event_track_cfg_t ec = {
 			.struct_size = sizeof(ec),
-			.name = moq_bytes_cstr(INSERTION_TRACK),
-			.event_type = moq_bytes_cstr(INSERTION_EVENT_TYPE),
+			.name = moq_bytes_cstr(ADS_SIGNAL_TRACK),
+			.event_type = moq_bytes_cstr(ADS_SIGNAL_EVENT_TYPE),
+			.history = 1,   /* each object replaces the one before */
 		};
 		moq_result_t rc = moq_media_sender_add_event_track(
-			x->tx, t->out, &ec, &x->insertions);
+			x->tx, t->out, &ec, &x->creatives);
 
-		fprintf(stderr, "insertion timeline %s (eventType %s): %s\n",
-			INSERTION_TRACK, INSERTION_EVENT_TYPE,
+		if (rc == MOQ_OK)
+			rc = sgai_publish(x);
+		fprintf(stderr, "ad creative signaling track %s: %s\n",
+			ADS_SIGNAL_TRACK,
 			rc == MOQ_OK ? "added" : moq_strerror(rc));
 	}
 	x->ntracks++;
@@ -1066,7 +1134,28 @@ static void usage(const char *prog)
 {
 	fprintf(stderr, "usage: %s URL IN_NS OUT_NS AD.mp4 [AD.mp4...] "
 		"[--insecure] [--source track|sei|emsg|any] [--monitor HOST:PORT] "
-		"[--sgai ADS_PREFIX]\n", prog);
+		"[--sgai ADS_PREFIX --ads-relay URL --beacons URL "
+		"--click-through URL --sign-key KEY.pem --kid ID]\n",
+		prog);
+}
+
+/* SGAI needs a key to sign with and names that a record can carry. */
+static int sgai_setup(struct server *x, const char *key, const char *kid)
+{
+	if (!key || !kid) {
+		fprintf(stderr, "--sgai needs --sign-key and --kid\n");
+		return -1;
+	}
+	if (!ads_signal_cfg_ok(&x->signal))
+		return -1;
+	for (unsigned i = 0; i < x->nads; i++)
+		if (!ads_signal_name_ok(x->ads[i].name)) {
+			fprintf(stderr, "bad ad name %s\n", x->ads[i].name);
+			return -1;
+		}
+	x->signer = ads_signer_open(key, kid);
+	x->signal.signer = x->signer;
+	return x->signer ? 0 : -1;
 }
 
 int main(int argc, char **argv)
@@ -1074,7 +1163,7 @@ int main(int argc, char **argv)
 	static struct server x;
 	moq_bytes_t in_parts[NS_PARTS_MAX], out_parts[NS_PARTS_MAX];
 	char in_ns[256], out_ns[256];
-	const char *source = "any";
+	const char *source = "any", *sign_key = NULL, *kid = NULL;
 	moq_endpoint_t *ep_in = NULL, *ep_out = NULL;
 	moq_media_receiver_cfg_t rcfg;
 	moq_media_sender_cfg_t scfg;
@@ -1092,7 +1181,18 @@ int main(int argc, char **argv)
 		} else if (!strcmp(argv[i], "--source") && i + 1 < argc) {
 			source = argv[++i];
 		} else if (!strcmp(argv[i], "--sgai") && i + 1 < argc) {
-			x.sgai_prefix = argv[++i];
+			x.sgai = true;
+			x.signal.ns_prefix = argv[++i];
+		} else if (!strcmp(argv[i], "--ads-relay") && i + 1 < argc) {
+			x.signal.relay = argv[++i];
+		} else if (!strcmp(argv[i], "--click-through") && i + 1 < argc) {
+			x.signal.click_through = argv[++i];
+		} else if (!strcmp(argv[i], "--beacons") && i + 1 < argc) {
+			x.signal.beacons = argv[++i];
+		} else if (!strcmp(argv[i], "--sign-key") && i + 1 < argc) {
+			sign_key = argv[++i];
+		} else if (!strcmp(argv[i], "--kid") && i + 1 < argc) {
+			kid = argv[++i];
 		} else if (!strcmp(argv[i], "--monitor") && i + 1 < argc) {
 			if (open_monitor(&x, argv[++i]) < 0) {
 				fprintf(stderr, "bad --monitor %s\n", argv[i]);
@@ -1118,6 +1218,8 @@ int main(int argc, char **argv)
 		usage(argv[0]);
 		return 2;
 	}
+	if (x.sgai && sgai_setup(&x, sign_key, kid) < 0)
+		return 2;
 
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
@@ -1156,7 +1258,7 @@ int main(int argc, char **argv)
 	}
 
 	fprintf(stderr, "%s: %s -> %s, %u ads, cues from %s\n",
-		x.sgai_prefix ? "sgai" : "ssai", argv[2],
+		x.sgai ? "sgai" : "ssai", argv[2],
 		argv[3], x.nads, source);
 	ret = run(&x);
 	print_stats(&x);
@@ -1173,5 +1275,6 @@ out:
 		moq_endpoint_stop(ep_out);
 		moq_endpoint_destroy(ep_out);
 	}
+	ads_signer_free(x.signer);
 	return ret;
 }

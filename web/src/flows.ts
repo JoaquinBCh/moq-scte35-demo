@@ -22,7 +22,7 @@ export interface Flow {
   /** For the flow page: what is particular about this path. */
   how: string;
   /** SSAI (default): the ads come spliced into the output. SGAI: the output
-   * is the live stream plus an insertion timeline, and the viewer plays
+   * is the live stream plus an ad creative signaling track, and the viewer plays
    * the ads itself. */
   mode?: 'ssai' | 'sgai';
 }
@@ -52,14 +52,14 @@ export const FLOWS: Flow[] = [
       'the video, and the output leaves the track out.',
   },
   {
-    id: 'sgai', tab: '3 · SGAI', title: '3 · SCTE-35 track → SGAI (MOQ insertion)',
+    id: 'sgai', tab: '3 · SGAI', title: '3 · SCTE-35 track → SGAI (ad creative signaling)',
     input: 'ads/live/track', output: 'ads/live/sgai', mode: 'sgai',
     origin: 'The same FFmpeg feed as flow 2: a broadcast TS whose SCTE-35 PID becomes a track',
     carriage: 'scte35 track', inputTracks: ['video', 'audio', 'scte35'],
     how: 'The sgai-server reads the scte35 track as in flow 2, but does not touch the media: it ' +
-      'republishes the live stream and, for each break, writes a record on the insertions ' +
-      'track (MSF event timeline, eventType org.openmoq.insertion.v1): start, duration and ' +
-      'the ads with their slots. The ad server publishes each ad as VOD and has the relay cache ' +
+      'republishes the live stream and, for each break, writes a signed record on the ' +
+      'ad-creative track (draft-riedl-moq-ad-creative-signaling, with the SVTA 2053 data ' +
+      'model): the ads with their slots, where they are and what to track. The ad server publishes each ad as VOD and has the relay cache ' +
       'it whole; the player asks the relay for it from the start (a FETCH) when the live picture ' +
       'reaches the splice point.',
   },

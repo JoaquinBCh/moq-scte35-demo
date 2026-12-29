@@ -2,3 +2,4 @@
 /assets/
 /logs/
 /web/.vite/
+*.log

@@ -28,7 +28,7 @@ every tab comes 30 s after `demo.sh` starts.
 |---|---|---|---|---|
 | 1 · SEI | H.264 SEI in the video frame | FFmpeg copies a video the encoder already marked | ssai-server | `ads/live/ssaisei` |
 | 2 · TRACK | MSF event timeline track `scte35` | FFmpeg copies a broadcast TS with a SCTE-35 PID | ssai-server | `ads/live/ssai` |
-| 3 · SGAI | `scte35` track in, `insertions` track out | the same as tab 2 | sgai-server + ad server | `ads/live/sgai` + `ads/ads/ad1..3` |
+| 3 · SGAI | `scte35` track in, `ad-creative` track out | the same as tab 2 | sgai-server + ad server | `ads/live/sgai` + `ads/ads/ad1..3` |
 
 **SSAI (tabs 1 and 2).** The ssai-server republishes the live stream and, during
 each break, replaces the live groups with the ad's. The player is moq-playa
@@ -37,11 +37,12 @@ one encoding profile (H.264 High 720p30, 1 s GOP, AAC 48 kHz), so the server
 swaps groups without transcoding.
 
 **SGAI (tab 3).** The sgai-server leaves the media untouched and writes one
-record per break on an `insertions` track (MSF event timeline, eventType
-`org.openmoq.insertion.v1`): when the break starts, how long it lasts and
-which ads fill it. Each ad is a VOD broadcast that the ad server has the relay
-cache whole. At the splice point the page fetches the ad from the relay
-(FETCH), plays it and returns to the live edge.
+signed record per break on an `ad-creative` track, as
+[draft-riedl-moq-ad-creative-signaling-02](https://datatracker.ietf.org/doc/draft-riedl-moq-ad-creative-signaling/)
+defines it: which ads fill the break, where each one is and what to report as
+it plays. Each ad is a VOD broadcast that the ad server has the relay cache
+whole. At the splice point the page fetches the ad from the relay (FETCH),
+plays it, makes its tracking requests and returns to the live edge.
 
 **Tabs 2 and 3 in detail.** FFmpeg reads the TS with `-copyts`, maps its SCTE-35
 data stream (`-map 0:d`) and publishes every `splice_info_section` byte for
@@ -57,6 +58,53 @@ with the upper-case index key of MSF-02 (`M`):
 The ssai-server subscribes to that track alone to know when to cut, and
 leaves it out of its output.
 
+**The ad creative signaling of tab 3.** A record is a splice point (`M`, ms on
+the video's timeline) and a SVTA 2053 "pod", with its times in seconds:
+
+```json
+{"M": 1798560407632, "data": {"version": 2, "type": "pod", "payload": [{
+  "duration": 10, "extensions": {"org.openmoq": {"resume": "live"}},
+  "slots": [{
+    "type": "linear", "start": 0, "duration": 10, "skipOffset": 3,
+    "clickThrough": "https://example.com/",
+    "identifiers": [{"scheme": "urn:com:example:ads:id", "value": "ad2"}],
+    "media": [{"id": "ad2", "type": "application/moqt",
+               "uri": "moqt://localhost:4433/moq-relay#msf:ads-ads-ad2--catalog"}],
+    "tracking": [
+      {"type": "impression", "urls": ["https://beacons.example/c/5b3b19fbba6a27f2/impression"]},
+      {"type": "progress", "offset": 2, "urls": ["..."]}, ...]}],
+  "tracking": [{"type": "podStart", "urls": ["..."]}, {"type": "podEnd", "urls": ["..."]}]}]},
+ "sig": "eyJhbGciOiJFZERTQSIs..."}
+```
+
+- **Where the ad is.** The draft was written for ads already spliced into the
+  stream. For SGAI, the slot's `media` holds the ad's MSF URL
+  (draft-ietf-moq-msf-02, 11.1), with the media type that
+  draft-ietf-moq-transport-23 (16.2) registers for `moqt://` resources. Steven
+  Riedl's draft does not say this yet, and SVTA 2053-1 (4.1) keeps `media` out
+  of the payload, because DASH and HLS name it in the manifest. MOQ has no
+  such place.
+- **Tracking.** The record asks for the 19 event types of
+  [SVTA 2053-1](https://www.svta.org/product/svta2053-1/) revision 1.0
+  (Table 3). The player fires the timed ones on the frame on screen, and the
+  rest when the viewer mutes, pauses, skips, expands or clicks, or the ad
+  fails. `loaded` waits for the first frame. Requests leave after a random
+  delay, in the order of their events: `podStart` before those of any ad it
+  shows, `podEnd` last, and only if the last ad played to its end. An ad that
+  the break end cuts carries the real offsets of its quartiles and no
+  `complete`. An ad that the viewer joined midway is not measured.
+- **Signature.** `scripts/sign-key.sh` makes an Ed25519 key the first time and
+  the page gets the public half from its own server, not from MOQ. The player
+  ignores a record that does not verify: it neither tracks nor plays its ads.
+- **Tracking endpoint.** The URLs name `beacons.example`, a host that does not
+  exist; the page sends those requests to its own server (`/api/beacons`),
+  which shows them on the page and calls nobody. `BEACONS_URL` sets a real
+  https endpoint instead.
+- **Not done.** Verification scripts (`verifications`) are never run, VAST
+  macros are not replaced, and `trackingEvent` and `verification` records on
+  their own are refused. `$remote.tracking` is resolved, but our server does
+  not publish it.
+
 ## What is in here
 
 | Path | What |
@@ -66,7 +114,9 @@ leaves it out of its output.
 | `tools/sei_mark.c` | tab 1's encoder side: marks an MP4 with SCTE-35 SEI on each break start |
 | `tools/moq_scte35_probe.c`, `tools/moq_vod_probe.c` | probes: SCTE-35 in a namespace, and what a VOD track gives by SUBSCRIBE or FETCH |
 | `libscte35/` | SCTE-35 encode and decode |
-| `web/` | the demo page |
+| `common/ad_signal.c`, `common/record_sig.c` | the ad creative signaling records and their signature |
+| `web/` | the demo page; `web/beacons.mjs` is the tracking endpoint |
+| `web/test/` | the page's tests, with the draft's test vectors: `scripts/test.sh` |
 | `scripts/` | setup, the whole demo, and one script per piece |
 | `deps/moq5` | libmoq, with event timeline tracks in the media sender and receiver ([openmoq/moq5#93](https://github.com/openmoq/moq5/pull/93)) |
 | `deps/FFmpeg` | FFmpeg whose `moq` muxer publishes an SCTE-35 data stream as an event timeline track |
