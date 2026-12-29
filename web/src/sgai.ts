@@ -4,7 +4,7 @@
  * The SGAI broadcast carries, next to its video and audio, an event timeline
  * (eventType org.openmoq.insertion.v1) with one record per break:
  *
- *   [{"m": <splice, ms on the live clock>, "data": {"id": 7,
+ *   [{"M": <splice, ms on the live clock>, "data": {"id": 7,
  *     "durationMs": 15000, "resume": "live", "assets": [
  *       {"namespace": "ads/ads/ad2", "startMs": <ms>, "durationMs": 10000},
  *       {"namespace": "ads/ads/ad3", "startMs": <ms>, "durationMs": 5000}]}}]

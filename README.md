@@ -47,10 +47,11 @@ cache whole. At the splice point the page fetches the ad from the relay
 data stream (`-map 0:d`) and publishes every `splice_info_section` byte for
 byte on a catalog track of its own. Each record is indexed to the splice point
 on the video's timeline, following
-[draft-wilaw-moq-scte35-event-timeline](https://datatracker.ietf.org/doc/draft-wilaw-moq-scte35-event-timeline/):
+[draft-wilaw-moq-scte35-event-timeline](https://datatracker.ietf.org/doc/draft-wilaw-moq-scte35-event-timeline/),
+with the upper-case index key of MSF-02 (`M`):
 
 ```json
-[{"m": 1797866427175, "data": {"scte35_payload": "/DAlAAAAAAAA..."}}]
+[{"M": 1797866427175, "data": {"scte35_payload": "/DAlAAAAAAAA..."}}]
 ```
 
 The ssai-server subscribes to that track alone to know when to cut, and
@@ -151,7 +152,7 @@ build/ffmpeg/ffmpeg -re -copyts -i feed.ts -map 0:v -map 0:a -map 0:d \
   -s 1280x720 -r 30 -g 30 -keyint_min 30 -sc_threshold 0 -bf 0 \
   -b:v 2500k -maxrate 2500k -bufsize 2500k -x264-params repeat-headers=1 \
   -c:a aac -ar 48000 -ac 2 -b:a 128k -c:d copy \
-  -f moq -moq_namespace ads-live-track -moq_insecure 1 -moq_packaging loc \
+  -f moq -moq_namespace ads-live-track -tls_verify 0 -moq_packaging loc \
   -moq_scte35_track scte35 moqt://localhost:4433/moq-relay
 ```
 

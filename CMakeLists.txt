@@ -11,7 +11,7 @@ set(ADS_MOQ_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/build/prefix"
 	CACHE PATH "libmoq install prefix searched first")
 set(ENV{PKG_CONFIG_PATH} "${ADS_MOQ_PREFIX}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(LIBMOQ REQUIRED libmoq-service)
+pkg_check_modules(LIBMOQ REQUIRED libmoq5-service)
 
 add_library(ads_common STATIC common/scte35_inband.c)
 target_include_directories(ads_common PUBLIC common)

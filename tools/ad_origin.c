@@ -512,7 +512,7 @@ static bool read_int(const char *p, const char *end, const char *key,
 }
 
 /*
- * A record: [{"m":ms,"data":{"id":N,"durationMs":D,"assets":[
+ * A record: [{"M":ms,"data":{"id":N,"durationMs":D,"assets":[
  * {"namespace":"ads/ads/ad2","startMs":ms,"durationMs":D},...]}}].
  * @json is NUL-terminated.
  */

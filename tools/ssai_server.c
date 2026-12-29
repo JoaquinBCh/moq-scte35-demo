@@ -15,7 +15,7 @@
  *
  * Cue sources:
  *   track  the SCTE-35 event timeline (eventType urn:scte:scte35:2022:bin):
- *          each record gives the splice point ("m", ms on the media clock);
+ *          each record gives the splice point ("M", ms on the media clock);
  *   sei    a SCTE-35 section in an H.264 SEI: the splice point is the frame
  *          that carries it (the SEI has no timing of its own);
  *   emsg   a SCTE-35 emsg box (urn:scte:scte35:2013:bin) ahead of a CMAF
@@ -444,7 +444,7 @@ static void sgai_announce(struct server *x, uint32_t id, int64_t splice_us,
 
 	if (x->has_sgai_last && x->sgai_last_id == id)
 		return;
-	n = snprintf(rec, sizeof(rec), "[{\"m\":%" PRId64 ",\"data\":{"
+	n = snprintf(rec, sizeof(rec), "[{\"M\":%" PRId64 ",\"data\":{"
 		     "\"id\":%u,\"durationMs\":%" PRId64 ",\"resume\":"
 		     "\"live\",\"assets\":[", splice_us / 1000, id,
 		     (end_us - splice_us) / 1000);
@@ -600,8 +600,8 @@ static void on_cue(struct server *x, const uint8_t *sec, size_t len,
 	e->source = source;
 }
 
-/* Records of the SCTE-35 track: [{"m":ms,"data":{"scte35_payload":"..."}}]
- * (or "M" on an MSF-02 catalog). */
+/* Records of the SCTE-35 track: [{"M":ms,"data":{"scte35_payload":"..."}}]
+ * (or "m" on an MSF-01 catalog). */
 static void on_track_record(struct server *x, const uint8_t *json, size_t len)
 {
 	char buf[4096], *p, *q, *m;
@@ -1139,6 +1139,7 @@ int main(int argc, char **argv)
 	scfg.namespace_.count = split_namespace(out_ns, out_parts, NS_PARTS_MAX);
 	scfg.publish_tracks = 1;
 	scfg.drop_without_demand = 1;
+	scfg.catalog_revision = MOQ_MSF_REVISION_02; /* event tracks need it */
 	if (moq_media_sender_attach(ep_out, &scfg, &x.tx) != MOQ_OK) {
 		fprintf(stderr, "sender attach failed\n");
 		goto out;

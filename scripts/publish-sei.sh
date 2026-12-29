@@ -7,5 +7,5 @@ set -euo pipefail
 
 exec "$MOQ_FFMPEG" -hide_banner -nostdin -loglevel info \
 	-re -stream_loop -1 -i "$ASSETS/live-sei.mp4" -c copy \
-	-f moq -moq_namespace ads-live-sei -moq_insecure 1 -moq_packaging loc \
+	-f moq -moq_namespace ads-live-sei -tls_verify 0 -moq_packaging loc \
 	"$RELAY_URL"

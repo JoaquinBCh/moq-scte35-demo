@@ -95,7 +95,7 @@ picoquic_deps() {
 }
 
 libmoq() {
-	if [[ -f "$MOQ_PREFIX/lib/pkgconfig/libmoq-service.pc" ]]; then
+	if [[ -f "$MOQ_PREFIX/lib/pkgconfig/libmoq5-service.pc" ]]; then
 		return
 	fi
 	step "libmoq (moq5)"
@@ -114,9 +114,6 @@ libmoq() {
 		-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
 	cmake --build "$BUILD/moq5" -j "$JOBS"
 	cmake --install "$BUILD/moq5" >/dev/null
-	# FFmpeg's configure and CMakeLists.txt look for libmoq-service.
-	cp "$MOQ_PREFIX/lib/pkgconfig/libmoq5-service.pc" \
-		"$MOQ_PREFIX/lib/pkgconfig/libmoq-service.pc"
 }
 
 ffmpeg_moq() {
@@ -130,7 +127,7 @@ ffmpeg_moq() {
 		PKG_CONFIG_PATH="$MOQ_PREFIX/lib/pkgconfig" \
 			"$ROOT/deps/FFmpeg/configure" --disable-autodetect \
 			--pkg-config-flags=--static --enable-gpl --enable-version3 \
-			--enable-libx264 --enable-libmoq --enable-zlib \
+			--enable-libx264 --enable-libmoq5 --enable-zlib \
 			--disable-doc --disable-ffplay --disable-x86asm >/dev/null
 		make -j "$JOBS" >/dev/null
 	)

@@ -12,6 +12,6 @@ set -euo pipefail
 exec "$MOQ_FFMPEG" -hide_banner -nostdin -loglevel info \
 	-re -copyts -i "${TS_INPUT:-$ASSETS/live-scte35.ts}" \
 	-map 0:v -map 0:a -map 0:d -c copy -b:v 2500k -b:a 128k \
-	-f moq -moq_namespace ads-live-track -moq_insecure 1 -moq_packaging loc \
+	-f moq -moq_namespace ads-live-track -tls_verify 0 -moq_packaging loc \
 	-moq_scte35_track scte35 \
 	"$RELAY_URL"
