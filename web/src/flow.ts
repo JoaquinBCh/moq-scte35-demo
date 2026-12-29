@@ -1,23 +1,33 @@
 /**
  * The demo page (/?v=sei|track|sgai): the
  * chain origin -> relay -> server -> relay -> player, the input and the
- * output side by side, the catalogs both players read, and a timeline of
- * cues and ads. For SGAI, also the ads: the ad server that leaves them in
- * the relay's cache and the player that fetches each one at the splice.
+ * output side by side, the catalogs both players read, the tracking of each
+ * ad, and a timeline of cues and ads. For SGAI, also the ads: the ad server
+ * that leaves them in the relay's cache and the player that fetches each one
+ * at the splice.
  *
  * The server state comes from its monitor (UDP datagrams relayed by the
  * dev server as Server-Sent Events on /api/monitor), outside MOQ: nothing of
  * it reaches the viewer's player. The players here are the plain
- * @openmoq/playa player; on SGAI the output one runs the insertion
- * controller (sgai.ts).
+ * @openmoq/playa player. What reads the ad-creative track of the output is
+ * the page's own: the insertion controller on SGAI (sgai.ts), and on SSAI
+ * the one that only reports the ads (stitched.ts).
  */
 import { Player } from '@openmoq/playa';
 
+import { AD_SIGNAL_EVENT_TYPE, type AdMedia, type Pod, type TrackingEvent } from './ad-signal.js';
 import { sizeCanvas } from './canvas.js';
 import { CatalogView } from './catalog-view.js';
+import { FailureReporter } from './failure-report.js';
 import { FLOWS, flowById } from './flows.js';
+import { Hud } from './hud.js';
+import type { NextEvent, Refusal } from './record-feed.js';
+import type { KeyProvision } from './record-sig.js';
 import { base64ToBytes, decodeSpliceInfo, describe } from './scte35.js';
-import { type AdEvent, INSERTION_EVENT_TYPE, InsertionController } from './sgai.js';
+import { type AdEvent, type AdState, InsertionController } from './sgai.js';
+import { StitchedAds } from './stitched.js';
+import { type BeaconProvision, BeaconSender } from './tracking.js';
+import { type Beacon, TrackingView } from './tracking-view.js';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
@@ -27,12 +37,24 @@ const WINDOW_MS = 90_000;
 /** The ads of the SGAI flow, as the ad server publishes them. */
 const AD_PREFIX = 'ads/ads';
 
+/** /api/config: what the page is given outside MOQ. */
+interface Config {
+  readonly relayUrl: string;
+  readonly certHash: string;
+  readonly adSignaling: {
+    readonly keys: Readonly<Record<string, KeyProvision>>;
+    readonly beacons: BeaconProvision;
+    /** Where to say that a record was refused. */
+    readonly reports: string;
+  };
+}
+
 /** The engine under the playa facade: its raw catalog and timeline events. */
 interface Engine {
   on(event: 'catalog_raw', cb: (e: { text: string | null }) => void): unknown;
   on(event: 'event_timeline', cb: (e: {
     eventType: string;
-    records: readonly { index: Record<string, unknown>; data: unknown }[];
+    records: readonly { index: Record<string, unknown>; data: unknown; wire?: unknown }[];
   }) => void): unknown;
 }
 const engineOf = (p: Player): Engine | null => (p as unknown as { engine?: Engine }).engine ?? null;
@@ -61,6 +83,11 @@ function renderChrome(): void {
     if (f === flow) a.className = 'active';
     nav.appendChild(a);
   }
+  const counters = document.createElement('a');
+  counters.href = `counters.html?channel=${encodeURIComponent(flow.output)}`;
+  counters.textContent = 'counters';
+  counters.target = '_blank';
+  nav.appendChild(counters);
   $('how').textContent = flow.how;
   $('origin-ns').textContent = flow.input;
   $('origin-role').textContent = flow.origin;
@@ -72,15 +99,15 @@ function renderChrome(): void {
     .map((t) => (/scte35|SEI/.test(t) ? `<span class="s">${t}</span>` : t)).join('<br>');
   $('l1-tracks').innerHTML = tracks;
   $('l2-tracks').innerHTML = tracks;
+  const out = 'video<br>audio<br><span class="s">ad-creative</span>';
+  $('l3-tracks').innerHTML = out;
+  $('l4-tracks').innerHTML = out;
   if (!sgai) return;
   document.title = 'MOQ SGAI · flow';
   $('page-title').textContent = 'SGAI over MOQ';
   $('server-title').textContent = 'sgai-server';
-  const out = 'video<br>audio<br><span class="s">insertions</span>';
-  $('l3-tracks').innerHTML = out;
-  $('l4-tracks').innerHTML = out;
-  $('player-role').textContent = 'plays the live stream and reads the MOQ insertion timeline: ' +
-    'for each break it gets the ads from the relay';
+  $('player-role').textContent = 'plays the live stream and reads its ad creative signaling: ' +
+    'for each break it gets the ads from the relay, and reports what it played';
   $('ads-row').hidden = false;
   $('out-note').textContent = 'What the viewer sees: the live stream, and for each break the ads ' +
     'this player fetched from the relay\'s cache.';
@@ -124,6 +151,7 @@ function flash(nodeId: string, delayMs: number): void {
   }, delayMs);
 }
 
+let serverLeadMs: number | null = null;
 let mode = 'live';
 let modeAd = '';
 let breakEndMs = 0;
@@ -220,6 +248,7 @@ function onMonitor(msg: MonitorMsg): void {
   const d = msg.data;
   switch (d.state) {
     case 'tick':
+      serverLeadMs = msg.at_ms - msg.now_ms;
       // The sgai-server never serves ads: its state is the announced break.
       if (sgai) {
         $('ssai-counters').textContent = `video: ${d.video_in} frames in, all republished · ${d.cues} cues · ` +
@@ -252,13 +281,17 @@ function onMonitor(msg: MonitorMsg): void {
       spliceMs = d.splice_ms ?? msg.at_ms;
       breakEndMs = spliceMs + (d.duration_ms ?? 0);
       if (sgai) {
-        consoleLine('cue', `break ${d.event_id} announced on the insertions track`,
+        consoleLine('cue', `break ${d.event_id} announced on the ad-creative track`,
           `splice in ${((spliceMs - msg.now_ms) / 1000).toFixed(1)} s, ${(d.duration_ms ?? 0) / 1000} s`, msg.now_ms);
         pulse('l3', 0); flash('n-relay2', 450); pulse('l4', 500); flash('n-player', 950);
         return;
       }
       if (mode !== 'ad') setMode('scheduled');
       consoleLine('cue', `break ${d.event_id} scheduled`, `${(d.duration_ms ?? 0) / 1000} s`, msg.now_ms);
+      return;
+    case 'signaled':
+      consoleLine('cue', `break ${d.event_id} announced on the ad-creative track`, 'its ads and what to report of each', msg.now_ms);
+      pulse('l3', 0); flash('n-relay2', 450); pulse('l4', 500); flash('n-player', 950);
       return;
     case 'ad': {
       const open = segs.at(-1);
@@ -298,8 +331,8 @@ const catIn = new CatalogView($('cat-in'), 'Input', flow.input,
     ? 'What the origin publishes: the SCTE-35 signal travels as a track of its own.'
     : 'What the origin publishes: the SCTE-35 signal rides inside the media, so the catalog does not show it.');
 const catOut = new CatalogView($('cat-out'), 'Output', flow.output, sgai
-  ? 'What the viewer\'s player reads: the live tracks, untouched, plus the insertions event timeline that depends on the video.'
-  : 'What the viewer\'s player reads: plain video and audio, no SCTE-35. The ads come in the same tracks.');
+  ? 'What the viewer\'s player reads: the live tracks, untouched, plus the ad-creative event timeline that depends on the video.'
+  : 'What the viewer\'s player reads: plain video and audio, with the ads in the same tracks, plus the ad-creative event timeline that depends on the video. No SCTE-35.');
 catOut.diffAgainst(catIn);
 
 function watchCatalog(p: Player, view: CatalogView): void {
@@ -318,7 +351,7 @@ function signalCard(): (json: string, b64: string | undefined) => void {
   const card = onTrack
     ? new CatalogView(host, 'scte35 track', `${flow.input} · scte35`,
       'The last object on the scte35 track (MSF event timeline, eventType ' + SCTE35_EVENT_TYPE +
-      '): the splice point on the live clock (m) and the splice_info_section, base64. The ' + server +
+      '): the splice point on the live clock (M) and the splice_info_section, base64. The ' + server +
       ' reads it; the viewer\'s player never does.')
     : new CatalogView(host, 'SCTE-35 in the SEI', `${flow.input} · video`,
       'The splice_info_section the ssai-server found in the SEI of the frame where the break ' +
@@ -347,110 +380,201 @@ function watchScte35Track(input: Player): void {
     if (e.eventType !== SCTE35_EVENT_TYPE) return;
     for (const r of e.records) {
       const data = r.data as { scte35_payload?: string } | null;
-      showSignal(JSON.stringify([{ ...r.index, data: r.data }]), data?.scte35_payload);
+      showSignal(JSON.stringify([r.wire]), data?.scte35_payload);
     }
   });
+}
+
+// ─── ad creative signaling ─────────────────────────────────────────
+
+/** The last record, as the output player receives it. */
+function watchRecords(output: Player): void {
+  const card = new CatalogView($('cat-record'), 'Ad creative signaling record', `${flow.output} · ad-creative`,
+    'The last record on the ad-creative track (draft-riedl-moq-ad-creative-signaling): when the break starts on ' +
+    'the live clock (M, ms), its ads with their slots (seconds), ' + (sgai ? 'where each one is (media), ' : '') +
+    'what to request as it plays (tracking), and the signature (sig). Every object of the track repeats the ' +
+    'records in force.');
+  card.countLabel = 'objects';
+  card.waiting('waiting for the next break…');
+  engineOf(output)?.on('event_timeline', (e) => {
+    if (e.eventType !== AD_SIGNAL_EVENT_TYPE) return;
+    const last = e.records.at(-1);
+    if (last) card.update(JSON.stringify([last.wire]));
+  });
+}
+
+/** What both controllers need: the channel's keys, how requests leave, and
+ *  the page's views of what they do. */
+function signaling(cfg: Config, tracking: TrackingView, output: Player) {
+  const { keys, beacons, reports } = cfg.adSignaling;
+  const none: KeyProvision = { keys: [] };
+  const log = (msg: string): void => consoleLine(
+    /back to live|skipped|cancelled/.test(msg) ? 'live' : /on screen, /.test(msg) ? 'ad' : /refused/.test(msg) ? 'error' : 'player', msg, '');
+  const reporter = new FailureReporter(reports, flow.output, beacons.clientId);
+  // For a look at a running channel: ?fires=0 sends no tracking, ?jitter=0
+  // sends it at once.
+  const observe = params.get('fires') === '0';
+  const jitterMs = params.has('jitter') ? Math.max(0, Number(params.get('jitter')) || 0) : beacons.jitterMs ?? 0;
+  if (observe) consoleLine('player', 'observing only: no tracking request leaves this page', '');
+  let ads: AdController | null = null;
+  const hud = new Hud($('hud'), {
+    live: output, screen: () => ads?.screen ?? output, next: () => ads?.next() ?? null,
+    reports: () => reporter.count, serverLeadMs: () => serverLeadMs,
+  });
+  $('hud-btn').addEventListener('click', () => $('hud-btn').setAttribute('aria-pressed', String(hud.toggle())));
+  if (params.get('hud') === '1') $('hud-btn').click();
+  return {
+    attach: (controller: AdController): void => { ads = controller; },
+    options: {
+      keys: keys[flow.output] ?? none,
+      refreshKeys: async (): Promise<KeyProvision> => {
+        const r = await fetch('/api/keys', { cache: 'no-store' });
+        if (!r.ok) throw new Error(`the server answered ${r.status}`);
+        return ((await r.json()) as Config['adSignaling']['keys'])[flow.output] ?? none;
+      },
+      beacons: new BeaconSender({ ...beacons, jitterMs, observe }, log, (o) => hud.outcome(o)),
+      log,
+      onBreak: (pod: Pod, kid: string): void => { tracking.addBreak(pod, kid); hud.verified(kid); },
+      onRefused: (r: Refusal): void => { tracking.refused(r); hud.refused(r); reporter.report(r); },
+      onTracking: (event: TrackingEvent): void => { if (!observe) tracking.requested(event); },
+    },
+  };
 }
 
 // ─── SGAI: the ads ─────────────────────────────────────────────────
 
-const adName = (ns?: string): string => ns?.split('/').pop() ?? '';
-
-function sgaiCards(): { ad: CatalogView; record: CatalogView } {
+function adCard(): CatalogView {
   $('cat-ad').hidden = false;
-  $('cat-record').hidden = false;
   const ad = new CatalogView($('cat-ad'), 'Ad', `${AD_PREFIX}/adN`,
     'An ad, from the ad server: VOD (isLive false, trackDuration), with a media timeline per track. ' +
     'The player needs that timeline to seek, and a seek is a FETCH.');
-  const record = new CatalogView($('cat-record'), 'MOQ insertion record', `${flow.output} · insertions`,
-    'The last record on the insertions track (MSF event timeline): when the break starts on the ' +
-    'live clock (m), how long it lasts, and the ads with their slots. Repeated every second for late joiners.');
-  record.countLabel = 'records';
   ad.waiting('opening ad1 for its catalog…');
-  record.waiting('waiting for the next break…');
-  return { ad, record };
+  return ad;
+}
+
+function closeSegment(): void {
+  const open = segs.at(-1);
+  if (open && open.end === undefined) open.end = Date.now();
 }
 
 function onAdEvent(e: AdEvent): void {
-  const name = adName(e.namespace);
-  const color = adColor(name);
-  for (const id of ['l-fetch', 'n-adplayer', 'n-player', 'n-cache']) $(id).style.setProperty('--adcolor', color);
+  const { name } = e;
+  for (const id of ['l-fetch', 'n-adplayer', 'n-player', 'n-cache']) $(id).style.setProperty('--adcolor', adColor(name));
   switch (e.kind) {
-    case 'scheduled':
-      $('adplayer-state').textContent = `break ${e.brk.id}: ${e.brk.assets.map((a) => adName(a.namespace)).join(', ')}`;
-      return;
     case 'loaded':
       $('adplayer-state').textContent = `${name} opened, paused · ${e.vod ? 'VOD' : 'live'}`;
       flash('n-adplayer', 0);
       return;
-    case 'fetch':
-      $('adplayer-state').textContent = `seek(${(e.offsetMs ?? 0) / 1000} s) → FETCH ${name}`;
-      $('fetch-label').innerHTML = `<b>FETCH ${name}</b><br>from ${((e.offsetMs ?? 0) / 1000).toFixed(1)} s`;
+    case 'fetch': {
+      const from = ((e.offsetMs ?? 0) / 1000).toFixed(1);
+      $('adplayer-state').textContent = `seek(${from} s) → FETCH ${name}`;
+      $('fetch-label').innerHTML = '<b></b><br>';
+      $('fetch-label').querySelector('b')!.textContent = `FETCH ${name}`;
+      $('fetch-label').append(`from ${from} s`);
       $('cache-state').textContent = `serving ${name} from the cache`;
       $('l-fetch').classList.add('on');
       flash('n-cache', 0); pulse('l-fetch', 0); flash('n-adplayer', 450);
       return;
-    case 'screen': {
+    }
+    case 'screen':
       $('adplayer-state').textContent = `${name} on screen`;
       $('n-adplayer').classList.add('ad');
       $('n-player').classList.add('ad');
-      const open = segs.at(-1);
-      if (open && open.end === undefined) open.end = Date.now();
+      closeSegment();
       segs.push({ name, start: Date.now() });
       return;
-    }
-    case 'live': {
+    case 'live':
       $('adplayer-state').textContent = 'idle';
       $('cache-state').textContent = 'holding ad1 · ad2 · ad3';
       $('fetch-label').innerHTML = 'FETCH adN<br>from the splice';
-      for (const id of ['l-fetch']) $(id).classList.remove('on');
+      $('l-fetch').classList.remove('on');
       for (const id of ['n-adplayer', 'n-player']) $(id).classList.remove('ad');
-      const open = segs.at(-1);
-      if (open && open.end === undefined) open.end = Date.now();
+      closeSegment();
       return;
-    }
   }
 }
 
-function startSgai(output: Player, open: (host: HTMLElement, ns: string, autoplay: boolean) => Player): InsertionController {
-  const cards = sgaiCards();
+/** What the page asks of either controller. */
+interface AdController {
+  readonly ad: AdState | null;
+  readonly screen: Player;
+  next(): NextEvent | null;
+  setSound(on: boolean): void;
+  setExpanded(on: boolean): void;
+  click(): string | null;
+  /** Only for ads that can be paused or skipped: not in a stitched stream. */
+  togglePause?(): void;
+  skip?(): void;
+}
+
+/** The controls over an ad. What the viewer does here is tracked too. */
+function adControls(controller: AdController): void {
+  const stage = $('out-stage'), pause = $('ad-pause'), skip = $<HTMLButtonElement>('ad-skip'), expand = $('ad-expand');
+  const render = (): void => {
+    const { ad } = controller;
+    $('ad-badge').hidden = $('ad-controls').hidden = $('ad-click').hidden = ad === null;
+    if (!ad) return;
+    $('ad-badge').textContent = `AD ${ad.index + 1} of ${ad.count}`;
+    $('ad-click').hidden = ad.clickThrough === null;
+    pause.hidden = !ad.canPause;
+    pause.textContent = ad.paused ? 'resume' : 'pause';
+    skip.hidden = ad.skipInMs === null;
+    skip.disabled = ad.skipInMs !== 0;
+    skip.textContent = ad.skipInMs ? `skip in ${Math.ceil(ad.skipInMs / 1000)}` : 'skip';
+  };
+  window.setInterval(render, 100);
+  pause.addEventListener('click', () => { controller.togglePause?.(); render(); });
+  skip.addEventListener('click', () => { controller.skip?.(); render(); });
+  $('ad-click').addEventListener('click', () => {
+    const url = controller.click();
+    if (url !== null) window.open(url, '_blank', 'noopener');
+  });
+  expand.addEventListener('click', () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else stage.requestFullscreen().catch((err: unknown) => consoleLine('error', (err as Error).message, ''));
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const on = document.fullscreenElement === stage;
+    expand.textContent = on ? 'collapse' : 'expand';
+    controller.setExpanded(on);
+  });
+}
+
+function startSgai(
+  output: Player, cfg: Config, options: ReturnType<typeof signaling>['options'],
+  open: (host: HTMLElement, media: AdMedia, autoplay: boolean) => Player,
+): InsertionController {
+  const card = adCard();
   // The ad's catalog before the first break: open ad1 paused, read it, close it.
   const probeHost = document.createElement('div');
   probeHost.hidden = true;
   document.body.append(probeHost);
-  const probe = open(probeHost, `${AD_PREFIX}/ad1`, false);
+  const probe = open(probeHost, { relayUrl: cfg.relayUrl, namespace: `${AD_PREFIX}/ad1` }, false);
   let probed = false;
   engineOf(probe)?.on('catalog_raw', (e) => {
-    cards.ad.update(e.text);
+    card.update(e.text);
     if (probed) return;
     probed = true;
     window.setTimeout(() => void probe.destroy().finally(() => probeHost.remove()), 500);
   });
-  probe.load().catch(() => cards.ad.waiting('the ad server is not up'));
+  probe.load().catch(() => card.waiting('the ad server is not up'));
 
-  engineOf(output)?.on('event_timeline', (e) => {
-    if (e.eventType !== INSERTION_EVENT_TYPE) return;
-    for (const r of e.records) cards.record.update(JSON.stringify([{ ...r.index, data: r.data }]));
-  });
-  const controller = new InsertionController({
+  return new InsertionController({
+    ...options,
     live: output,
     liveHost: $('p-out'),
     adHost: $('p-ads'),
-    openPlayer: (host, ns, autoplay) => {
-      const p = open(host, ns, autoplay);
-      watchCatalog(p, cards.ad);
+    openPlayer: (host, media) => {
+      const p = open(host, media, false);
+      watchCatalog(p, card);
       return p;
     },
-    log: (msg) => consoleLine(/back to live/.test(msg) ? 'live' : /on screen/.test(msg) ? 'ad' : 'player',
-      msg.replace(/^\[sgai\] /, ''), ''),
-    onScreen: (state) => {
-      const badge = $('ad-badge');
-      badge.hidden = state === null;
-      if (state) badge.textContent = `AD ${state.asset + 1} of ${state.brk.assets.length}`;
+    onBreak: (pod, kid) => {
+      options.onBreak(pod, kid);
+      $('adplayer-state').textContent = `next: ${pod.slots.map((s) => s.name).join(', ')}`;
     },
     onEvent: onAdEvent,
   });
-  return controller;
 }
 
 /** One sound button per player; sound plays from one of them at a time. */
@@ -473,16 +597,17 @@ function soundButtons(setIn: (on: boolean) => void, setOut: (on: boolean) => voi
 async function main(): Promise<void> {
   renderChrome();
   setMode('live');
-  const cfg = (await (await fetch('/api/config')).json()) as { relayUrl: string; certHash: string };
-  const open = (host: HTMLElement, ns: string, autoplay = true): Player => new Player(host, {
-    url: cfg.relayUrl,
-    ...(cfg.certHash ? { certHash: hexToBuffer(cfg.certHash) } : {}),
-    namespace: ns,
+  const cfg = (await (await fetch('/api/config')).json()) as Config;
+  const open = (host: HTMLElement, media: AdMedia, autoplay = true): Player => new Player(host, {
+    url: media.relayUrl,
+    // The hash is of our relay's certificate: an ad can be on another one.
+    ...(cfg.certHash && media.relayUrl === cfg.relayUrl ? { certHash: hexToBuffer(cfg.certHash) } : {}),
+    namespace: media.namespace,
     autoplay,
     muted: true,
   });
-  const input = open($('p-in'), flow.input);
-  const output = open($('p-out'), flow.output);
+  const input = open($('p-in'), { relayUrl: cfg.relayUrl, namespace: flow.input });
+  const output = open($('p-out'), { relayUrl: cfg.relayUrl, namespace: flow.output });
   sizeCanvas($('p-in'));
   sizeCanvas($('p-out'));
   watchCatalog(input, catIn);
@@ -490,15 +615,21 @@ async function main(): Promise<void> {
   if (onTrack) watchScte35Track(input);
   input.on('statechange', ({ state }) => { $('in-state').textContent = state; });
   output.on('statechange', ({ state }) => { $('out-state').textContent = state; });
-  const setSound = (p: Player) => (on: boolean): void => { if (on) void p.unmute(); else p.mute(); };
-  const controller = sgai ? startSgai(output, open) : null;
-  soundButtons(setSound(input),
-    controller ? (on) => controller.setSound(on) : setSound(output));
+  watchRecords(output);
+  const tracking = new TrackingView($('trk'), cfg.adSignaling.beacons.clientId.split('.')[0]!);
+  const { attach, options } = signaling(cfg, tracking, output);
+  const ads: AdController = sgai
+    ? startSgai(output, cfg, options, open)
+    : new StitchedAds({ ...options, player: output });
+  attach(ads);
+  adControls(ads);
+  soundButtons((on) => { if (on) void input.unmute(); else input.mute(); }, (on) => ads.setSound(on));
 
   const es = new EventSource('/api/monitor');
   es.onmessage = (ev) => {
     try { onMonitor(JSON.parse(ev.data as string) as MonitorMsg); } catch { /* skip */ }
   };
+  es.addEventListener('beacon', (ev) => tracking.arrived(JSON.parse(ev.data as string) as Beacon));
   window.setInterval(() => { renderTimeline(); renderSsaiBig(); }, 200);
 
   await Promise.all([input.load(), output.load()]);

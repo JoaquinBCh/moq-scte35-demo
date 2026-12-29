@@ -10,10 +10,10 @@
  *         to 0 in moq-playa) whenever it needs it. TIMELINE_NS is not used.
  *
  * (live)  Each ad is a live broadcast, silent between plays. The origin
- *         subscribes to the insertion timeline of TIMELINE_NS; for every
- *         asset of every break that names one of its ads, it plays that ad
- *         in real time from the asset's start ("startMs", on the live clock)
- *         for the asset's length. A player that subscribes shortly before
+ *         subscribes to the ad creative signaling timeline of TIMELINE_NS;
+ *         for every slot of every break that names one of its ads, it plays
+ *         that ad in real time from the slot's start (on the live clock) for
+ *         the slot's length. A player that subscribes shortly before
  *         gets it from its first frame, as a viewer of a live channel gets
  *         the next show. Timestamps are the wall clock (µs since the
  *         epoch), the capture time of a live LOC stream, so the ad and the
@@ -27,6 +27,7 @@
 #include <moq/media_sender.h>
 
 #include "ad_media.h"
+#include "ad_signal.h"
 
 #include <inttypes.h>
 #include <signal.h>
@@ -41,7 +42,6 @@
 #define AUDIO_GROUP_US  1000000
 #define TICK_US         5000
 #define LATE_US         50000           /* a frame this late still goes out */
-#define INSERTION_EVENT_TYPE "org.openmoq.insertion.v1"
 #define VOD_QUEUE_OBJECTS 8192          /* a whole ad fits in the queue */
 #define VOD_QUEUE_BYTES (64u << 20)
 #define READY_WAIT_US   10000000
@@ -58,7 +58,7 @@ static void on_signal(int sig)
 struct play {
 	int64_t start_us;               /* wall clock of the ad's first frame */
 	int64_t length_us;              /* the slot: the ad is cut there */
-	uint32_t break_id;
+	int64_t break_ms;               /* the break it belongs to: its M */
 };
 
 struct origin {
@@ -386,16 +386,16 @@ static void join_play(struct origin *o, const struct play *p, int64_t now)
 	o->next[AD_AUDIO] = a;
 	o->audio_group = -1;
 	o->playing = true;
-	fprintf(stderr, "%s: break %u: on air at %.3f for %.3f s%s\n", o->ns,
-		p->break_id, p->start_us / 1e6, p->length_us / 1e6,
+	fprintf(stderr, "%s: break %" PRId64 ": on air at %.3f for %.3f s%s\n", o->ns,
+		p->break_ms, p->start_us / 1e6, p->length_us / 1e6,
 		v ? " (joined late)" : "");
 }
 
 static void end_play(struct origin *o)
 {
 	if (o->playing)
-		fprintf(stderr, "%s: break %u: off air after %zu video "
-			"frames\n", o->ns, o->plays[0].break_id,
+		fprintf(stderr, "%s: break %" PRId64 ": off air after %zu video "
+			"frames\n", o->ns, o->plays[0].break_ms,
 			o->next[AD_VIDEO]);
 	memmove(&o->plays[0], &o->plays[1],
 		(o->nplays - 1) * sizeof(o->plays[0]));
@@ -454,10 +454,10 @@ static void pump(struct origin *o, int64_t now)
 	end_play(o);
 }
 
-/* ---- the insertion timeline ------------------------------------------ */
+/* ---- the ad creative signaling timeline -------------------------------- */
 
 static void schedule(struct server *x, const char *ns, size_t ns_len,
-		     int64_t start_us, int64_t length_us, uint32_t id)
+		     int64_t start_us, int64_t length_us, int64_t break_ms)
 {
 	/* The timeline repeats each record until its break is over: a slot
 	 * that already ended comes back too, and has nothing left to play. */
@@ -470,7 +470,7 @@ static void schedule(struct server *x, const char *ns, size_t ns_len,
 		if (strlen(o->ns) != ns_len || memcmp(o->ns, ns, ns_len))
 			continue;
 		for (j = 0; j < o->nplays; j++)
-			if (o->plays[j].break_id == id &&
+			if (o->plays[j].break_ms == break_ms &&
 			    o->plays[j].start_us == start_us)
 				return;         /* a repeated record */
 		if (o->nplays == MAX_PLAYS) {
@@ -482,64 +482,110 @@ static void schedule(struct server *x, const char *ns, size_t ns_len,
 		for (j = o->nplays; j > first &&
 		     o->plays[j - 1].start_us > start_us; j--)
 			o->plays[j] = o->plays[j - 1];
-		o->plays[j] = (struct play){ start_us, length_us, id };
+		o->plays[j] = (struct play){ start_us, length_us, break_ms };
 		o->nplays++;
-		fprintf(stderr, "%s: break %u: scheduled at %.3f (in %.1f s) "
-			"for %.3f s\n", o->ns, id, start_us / 1e6,
+		fprintf(stderr, "%s: break %" PRId64 ": scheduled at %.3f (in %.1f s) "
+			"for %.3f s\n", o->ns, break_ms, start_us / 1e6,
 			(start_us - now_us()) / 1e6, length_us / 1e6);
 		return;
 	}
 }
 
+/* Past the colon of member @key, in @p..@end at any depth. */
 static const char *find_key(const char *p, const char *end, const char *key)
 {
 	size_t n = strlen(key);
 
-	for (; p + n + 2 <= end; p++)
-		if (p[0] == '"' && !memcmp(p + 1, key, n) && p[n + 1] == '"')
-			return p + n + 2;
+	for (; p + n + 3 <= end; p++)
+		if (p[0] == '"' && !memcmp(p + 1, key, n) &&
+		    p[n + 1] == '"' && p[n + 2] == ':')
+			return p + n + 3;
 	return NULL;
 }
 
-static bool read_int(const char *p, const char *end, const char *key,
-		     int64_t *out)
+static bool read_number(const char *p, const char *end, const char *key,
+			double *out)
 {
 	p = find_key(p, end, key);
-	if (!p || !(p = memchr(p, ':', end - p)))
+	if (!p)
 		return false;
-	*out = strtoll(p + 1, NULL, 10);
+	*out = strtod(p, NULL);
 	return true;
 }
 
+/* The end of the object that starts at @p, past its brace; NULL when it
+ * does not end before @end. */
+static const char *object_end(const char *p, const char *end)
+{
+	bool quoted = false;
+	int depth = 0;
+
+	for (; p < end; p++) {
+		if (quoted) {
+			if (*p == '\\')
+				p++;
+			else if (*p == '"')
+				quoted = false;
+		} else if (*p == '"') {
+			quoted = true;
+		} else if (*p == '{') {
+			depth++;
+		} else if (*p == '}' && --depth == 0) {
+			return p + 1;
+		}
+	}
+	return NULL;
+}
+
+/* One slot: {...,"duration":10,...,"media":[{...,"uri":
+ * "moqt://HOST/PATH#msf:ads-ads-ad2--catalog"}],...,"start":0,...}, in
+ * seconds from the break start. */
+static void on_slot(struct server *x, const char *slot, const char *end,
+		    int64_t break_ms)
+{
+	const char *uri = find_key(slot, end, "uri"), *p, *p_end;
+	double start, length;
+	char ns[256];
+	size_t n = 0;
+
+	if (!uri || !(p = strstr(uri, "#msf:")) || p >= end ||
+	    !(p_end = strstr(p, "--")) || p_end >= end ||
+	    !read_number(slot, end, "start", &start) ||
+	    !read_number(slot, end, "duration", &length))
+		return;
+	for (p += strlen("#msf:"); p < p_end && n < sizeof(ns); p++)
+		ns[n++] = *p == '-' ? '/' : *p;
+	schedule(x, ns, n,
+		 break_ms * 1000 + (int64_t)(start * 1e6 + 0.5),
+		 (int64_t)(length * 1e6 + 0.5), break_ms);
+}
+
 /*
- * A record: [{"M":ms,"data":{"id":N,"durationMs":D,"assets":[
- * {"namespace":"ads/ads/ad2","startMs":ms,"durationMs":D},...]}}].
+ * An object of the ad-creative track: an array of records, each a break
+ * (common/ad_signal.h). It is what our own server writes, in canonical
+ * form: this looks for the members it needs, it is no JSON parser.
  * @json is NUL-terminated.
  */
-static void on_record(struct server *x, const char *json, size_t len)
+static void on_records(struct server *x, const char *json, size_t len)
 {
-	const char *end = json + len, *p, *a, *obj_end;
-	int64_t id = 0;
+	const char *end = json + len, *r, *r_end;
 
-	read_int(json, end, "id", &id);
-	p = find_key(json, end, "assets");
-	if (!p)
-		return;
-	for (a = strchr(p, '{'); a; a = strchr(obj_end, '{')) {
-		const char *ns, *ns_end;
-		int64_t start = 0, length = 0;
+	for (r = strchr(json, '{'); r; r = strchr(r_end, '{')) {
+		const char *slot, *slot_end;
+		double m;
 
-		obj_end = strchr(a, '}');
-		if (!obj_end)
+		r_end = object_end(r, end);
+		if (!r_end)
 			return;
-		ns = find_key(a, obj_end, "namespace");
-		if (!ns || !(ns = memchr(ns, '"', obj_end - ns)) ||
-		    !(ns_end = memchr(ns + 1, '"', obj_end - ns - 1)) ||
-		    !read_int(a, obj_end, "startMs", &start) ||
-		    !read_int(a, obj_end, "durationMs", &length))
+		slot = find_key(r, r_end, "slots");
+		if (!slot || !read_number(r, r_end, "M", &m))
 			continue;
-		schedule(x, ns + 1, ns_end - ns - 1, start * 1000,
-			 length * 1000, (uint32_t)id);
+		for (slot++; *slot == '{'; slot = slot_end + (*slot_end == ',')) {
+			slot_end = object_end(slot, r_end);
+			if (!slot_end)
+				break;
+			on_slot(x, slot, slot_end, (int64_t)m);
+		}
 	}
 }
 
@@ -558,22 +604,22 @@ static void poll_timeline(struct server *x)
 		const moq_media_track_desc_t *d = ev.desc;
 
 		if (ev.kind != MOQ_MEDIA_TRACK_ADDED || !d || x->timeline ||
-		    !bytes_is(d->event_type, INSERTION_EVENT_TYPE))
+		    !bytes_is(d->event_type, ADS_SIGNAL_EVENT_TYPE))
 			continue;
 		x->timeline = ev.track;
-		fprintf(stderr, "insertion timeline %.*s: %s\n",
+		fprintf(stderr, "ad creative signaling track %.*s: %s\n",
 			(int)d->name.len, (const char *)d->name.data,
 			moq_strerror(moq_media_receiver_subscribe_track(
 				x->rx, ev.track, NULL)));
 	}
 	while (moq_media_receiver_poll_event(x->rx, &eo, sizeof(eo)) ==
 	       MOQ_OK) {
-		char buf[4096];
+		static char buf[1 << 17];
 
 		if (eo.track == x->timeline && eo.payload.len < sizeof(buf)) {
 			memcpy(buf, eo.payload.data, eo.payload.len);
 			buf[eo.payload.len] = '\0';
-			on_record(x, buf, eo.payload.len);
+			on_records(x, buf, eo.payload.len);
 		}
 		moq_media_event_object_cleanup(&eo);
 	}

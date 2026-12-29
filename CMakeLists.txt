@@ -34,12 +34,19 @@ target_include_directories(ads_ad_media PUBLIC common ${LIBAV_INCLUDE_DIRS})
 target_link_libraries(ads_ad_media PUBLIC ${LIBAV_LDFLAGS})
 target_compile_options(ads_ad_media PRIVATE -Wall -Wextra -Wpedantic)
 
+# The signed records of the ad-creative track.
+pkg_check_modules(CRYPTO REQUIRED libcrypto)
+add_library(ads_signal STATIC common/ad_signal.c common/record_sig.c)
+target_include_directories(ads_signal PUBLIC common ${CRYPTO_INCLUDE_DIRS})
+target_link_libraries(ads_signal PUBLIC ${CRYPTO_LDFLAGS})
+target_compile_options(ads_signal PRIVATE -Wall -Wextra -Wpedantic)
+
 ads_moq_executable(ssai-server tools/ssai_server.c)
-target_link_libraries(ssai-server PRIVATE ads_ad_media)
+target_link_libraries(ssai-server PRIVATE ads_ad_media ads_signal)
 
 # SGAI: each ad as a live broadcast on its own namespace, played on schedule.
 ads_moq_executable(ad-origin tools/ad_origin.c)
-target_link_libraries(ad-origin PRIVATE ads_ad_media)
+target_link_libraries(ad-origin PRIVATE ads_ad_media ads_signal)
 
 # Flow 1 asset: copy an H.264 MP4 with a SCTE-35 SEI on each break start.
 add_executable(sei-mark tools/sei_mark.c)

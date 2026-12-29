@@ -28,7 +28,7 @@
     nav a.active { color: var(--text); border-color: var(--line); background: var(--panel); }
     .how { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; color: var(--muted); display: flex; gap: 16px; align-items: center; }
     .how p { margin: 0; flex: 1; }
-    header a { color: var(--accent); text-decoration: none; }
+    header a, .note a { color: var(--accent); text-decoration: none; }
     button {
       background: #21262d; color: var(--text); border: 1px solid var(--line);
       border-radius: 6px; padding: 7px 12px; cursor: pointer; font: inherit;
@@ -112,6 +112,43 @@
       position: absolute; top: 10px; left: 10px; z-index: 2; background: #d29922; color: #000;
       font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 4px;
     }
+
+    .ad-click { cursor: pointer; z-index: 1; }
+    .stage > .ad-controls { inset: auto 10px 10px auto; display: flex; gap: 6px; z-index: 2; }
+    .ad-controls button { padding: 4px 10px; font-size: 12px; background: rgba(13,17,23,.8); }
+    .ad-controls button:disabled { color: var(--muted); cursor: default; }
+
+    .stage > .hud {
+      inset: 10px 10px auto auto; z-index: 2; pointer-events: none; padding: 8px 10px; border-radius: 6px;
+      background: rgba(13,17,23,.85); border: 1px solid var(--line);
+    }
+    .hud pre { margin: 0; font: 11px/1.5 ui-monospace, monospace; }
+    .stage .hud canvas { display: block; width: 280px; height: 18px; margin-top: 6px; background: #0a0c10; }
+
+    /* ---- tracking ---- */
+    .tracking { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .tracking h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+    .tracking .note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+    .trk-head { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .trk-head code { font: 12px ui-monospace, monospace; }
+    .trk-sig { padding: 1px 8px; border-radius: 4px; border: 1px solid var(--line); }
+    .trk-sig.ok { border-color: var(--in); color: var(--in); }
+    .trk-sig.bad { border-color: #ff7b72; color: #ff7b72; }
+    .trk-totals { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .trk-break { border-top: 1px solid var(--line); padding: 8px 0; }
+    .trk-row { display: grid; grid-template-columns: 150px 1fr; gap: 8px; margin: 4px 0; align-items: start; }
+    .trk-label { display: flex; gap: 8px; font-size: 12px; padding-top: 2px; }
+    .trk-label span { color: var(--muted); }
+    .trk-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .trk-chips + .trk-chips { margin-top: 5px; }
+    .trk-chip {
+      font: 11px/1.6 ui-monospace, monospace; padding: 0 8px; border-radius: 10px;
+      border: 1px solid var(--line); color: var(--muted); background: #0d1117;
+    }
+    .on-action .trk-chip { border-style: dashed; }
+    .trk-chip.sent { border-color: var(--cue); color: var(--cue); }
+    .trk-chip.received { border: 1px solid var(--in); color: var(--text); background: rgba(63,185,80,.18); }
+    .trk-chip[data-viewers]::after { content: ' · ' attr(data-viewers); color: var(--accent); }
 
     /* ---- catalogs ---- */
     .catalogs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -231,7 +268,7 @@
       <div class="link" id="l4"><div class="wire"></div><div class="tracks" id="l4-tracks">video<br>audio</div></div>
       <div class="node" id="n-player">
         <h3>Player</h3>
-        <div class="role" id="player-role">plays a plain stream: it gets no SCTE-35 and knows nothing about ads</div>
+        <div class="role" id="player-role">plays a plain stream with the ads in it, and gets no SCTE-35; the ad-creative track tells this page what to report of each ad</div>
       </div>
     </section>
     <!-- SGAI only: the ads live in the relay's cache, and the player asks for them -->
@@ -263,10 +300,25 @@
         <p class="note">What the origin publishes: the live stream runs on, with the SCTE-35 signal inside.</p>
       </div>
       <div class="screen">
-        <h2>Output <span class="tag" id="out-tag"></span><span class="state" id="out-state">idle</span><button class="snd" id="out-snd" aria-pressed="false">sound off</button></h2>
-        <div class="stage"><div id="p-out"></div><div id="p-ads"></div><span class="ad-badge" id="ad-badge" hidden></span></div>
+        <h2>Output <span class="tag" id="out-tag"></span><span class="state" id="out-state">idle</span><button class="snd" id="hud-btn" aria-pressed="false">hud</button><button class="snd" id="out-snd" aria-pressed="false">sound off</button></h2>
+        <div class="stage" id="out-stage"><div id="p-out"></div><div id="p-ads"></div><div class="ad-click" id="ad-click" title="open the advertiser's page" hidden></div><span class="ad-badge" id="ad-badge" hidden></span>
+          <div class="hud" id="hud" hidden></div>
+          <div class="ad-controls" id="ad-controls" hidden><button id="ad-pause">pause</button><button id="ad-skip">skip</button><button id="ad-expand">expand</button></div></div>
         <p class="note" id="out-note">What the viewer sees: during the break, the live groups are replaced by the ad's.</p>
       </div>
+    </section>
+
+    <!-- what the records ask to report, and what arrived -->
+    <section class="tracking" id="tracking">
+      <h2>Ad tracking · what this player requests, and what the endpoint receives</h2>
+      <div id="trk"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>in the record</span>
+        <span><i style="background:var(--cue)"></i>requested by this player</span>
+        <span><i style="background:var(--in)"></i>received by the endpoint</span>
+        <span>dashed: only if the viewer or the player does it</span>
+      </div>
+      <p class="note">The records name a tracking host that does not exist, beacons.example: this page sends those requests to its own server, /api/beacons, which counts them (see <a href="counters.html" target="_blank">counters</a>) and calls no vendor.</p>
     </section>
 
     <section class="catalogs" id="catalogs">
@@ -274,7 +326,7 @@
       <div id="cat-in"></div>
       <div id="cat-out"></div>
       <div id="cat-scte35"></div>
-      <div id="cat-record" hidden></div>
+      <div id="cat-record"></div>
       <div id="cat-ad" hidden></div>
     </section>
 
@@ -295,7 +347,7 @@
     </section>
 
     <section class="console">
-      <h2 id="console-title">ssai-server log (outside MOQ, never reaches the player)</h2>
+      <h2 id="console-title">ssai-server log (outside MOQ) and this page's player</h2>
       <ul id="console"></ul>
     </section>
   </main>
