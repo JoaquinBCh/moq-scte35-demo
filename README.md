@@ -125,9 +125,9 @@ defines it: a splice point (`M`, ms on the video's timeline) and a SVTA 2053
 
 ## Watching the tracking
 
-- **Counters**, http://localhost:5180/counters.html: what the endpoint got from
-  every viewer and from the servers, by event, break and ad, with the vendor
-  requests held and the records that players refused.
+- **All viewers**, below the player's own tracking: what the endpoint got for
+  the tab's channel from every viewer and from the server, by event, break and
+  ad, with the vendor requests held and the records that players refused.
 - **HUD**, the button over the output (or `&hud=1`): whether the picture moves,
   how long after the server it shows, the next event due, the signature, and
   what became of the last minute's requests.
@@ -138,7 +138,8 @@ defines it: a splice point (`M`, ms on the video's timeline) and a SVTA 2053
   at least one break, and exits with 1 if any is bad: run it from cron to keep
   an eye on a channel.
 - `scripts/sign-key.sh --rotate ads-live-ssai` makes a new key. The server
-  signs with it from its next start, which cuts its output: reload the tab.
+  signs with it from its next start, which cuts its output; the page reloads
+  itself.
 
 ## What is in here
 
@@ -152,6 +153,7 @@ defines it: a splice point (`M`, ms on the video's timeline) and a SVTA 2053
 | `common/ad_signal.c`, `common/record_sig.c` | the ad creative signaling records and their signature |
 | `web/` | the demo page and its counters; `web/beacons.mjs` is the tracking endpoint and `web/vendors.mjs` the vendors behind it |
 | `web/test/` | the page's tests, with the draft's test vectors: `scripts/test.sh` |
+| `deploy/` | the image, and the script that puts it on a server |
 | `scripts/` | setup, the whole demo, and one script per piece |
 | `deps/moq5` | libmoq, with event timeline tracks in the media sender and receiver ([openmoq/moq5#93](https://github.com/openmoq/moq5/pull/93)) |
 | `deps/FFmpeg` | FFmpeg whose `moq` muxer publishes an SCTE-35 data stream as an event timeline track |
@@ -260,6 +262,12 @@ is not. In Chrome on the other machine, add that origin to
 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` and relaunch. Open
 TCP 5180 and UDP 4433 in the firewall if there is one.
 
+## Put it on a server
+
+`deploy/deploy.sh ubuntu@IP` puts the whole demo on a Linux machine, with a
+real certificate and a link for anyone to watch: see
+[deploy/README.md](deploy/README.md).
+
 ## Known issues
 
 - **A publisher can drop after a burst of groups nobody subscribes to.** When
@@ -275,11 +283,11 @@ TCP 5180 and UDP 4433 in the firewall if there is one.
   4 records written at once on an event track with no subscriber, the session
   closed 3 times in 4. Reproduced on a moqx snapshot before v0.4.0-rc3; the
   code is the same in moqx main at `0e366e19`. `demo.sh` starts whatever
-  stops again, so reload the tab after a few seconds.
+  stops again, and the page reloads itself.
 - **The TS of tabs 2 and 3 lasts 10 minutes.** It is one file instead of a
   loop because a looped TS restarts the PTS the cues refer to. When it ends,
-  `demo.sh` starts it again, the servers pick it up, and those two tabs stop for a
-  few seconds (reload the tab). For a longer one, `TS_ROUNDS=12
+  `demo.sh` starts it again, the servers pick it up, and those two tabs stop for
+  some 10 seconds: the page reloads itself when the picture stops for 8. For a longer one, `TS_ROUNDS=12
   scripts/make-ts.sh` makes an hour (5 minutes a round).
 - **The servers do not reconnect.** They exit when their input is missing or
   ends, or when the relay goes away, and `demo.sh` starts them again.

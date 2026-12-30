@@ -18,6 +18,7 @@ import { Player } from '@openmoq/playa';
 import { AD_SIGNAL_EVENT_TYPE, type AdMedia, type Pod, type TrackingEvent } from './ad-signal.js';
 import { sizeCanvas } from './canvas.js';
 import { CatalogView } from './catalog-view.js';
+import { startCounters } from './counters.js';
 import { FailureReporter } from './failure-report.js';
 import { FLOWS, flowById } from './flows.js';
 import { Hud } from './hud.js';
@@ -25,6 +26,7 @@ import type { NextEvent, Refusal } from './record-feed.js';
 import type { KeyProvision } from './record-sig.js';
 import { base64ToBytes, decodeSpliceInfo, describe } from './scte35.js';
 import { type AdEvent, type AdState, InsertionController } from './sgai.js';
+import { reloadOnStall } from './stall.js';
 import { StitchedAds } from './stitched.js';
 import { type BeaconProvision, BeaconSender } from './tracking.js';
 import { type Beacon, TrackingView } from './tracking-view.js';
@@ -83,11 +85,6 @@ function renderChrome(): void {
     if (f === flow) a.className = 'active';
     nav.appendChild(a);
   }
-  const counters = document.createElement('a');
-  counters.href = `counters.html?channel=${encodeURIComponent(flow.output)}`;
-  counters.textContent = 'counters';
-  counters.target = '_blank';
-  nav.appendChild(counters);
   $('how').textContent = flow.how;
   $('origin-ns').textContent = flow.input;
   $('origin-role').textContent = flow.origin;
@@ -597,6 +594,7 @@ function soundButtons(setIn: (on: boolean) => void, setOut: (on: boolean) => voi
 async function main(): Promise<void> {
   renderChrome();
   setMode('live');
+  startCounters(flow.output);
   const cfg = (await (await fetch('/api/config')).json()) as Config;
   const open = (host: HTMLElement, media: AdMedia, autoplay = true): Player => new Player(host, {
     url: media.relayUrl,
@@ -632,6 +630,7 @@ async function main(): Promise<void> {
   es.addEventListener('beacon', (ev) => tracking.arrived(JSON.parse(ev.data as string) as Beacon));
   window.setInterval(() => { renderTimeline(); renderSsaiBig(); }, 200);
 
+  reloadOnStall(() => output.videoPresentation?.frameTimestampUs ?? null, (msg) => consoleLine('error', msg, ''));
   await Promise.all([input.load(), output.load()]);
 }
 

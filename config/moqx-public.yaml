@@ -1,0 +1,60 @@
+# The relay that strangers reach; scripts/relay-public.sh fills in the @...@
+# values. It takes everything from the demo's own relay (moqx.yaml) and lets
+# anyone read under ads/, and no one publish. It is a process of its own: as
+# two services of one moqx, the relay sees itself as its peer, and a FETCH
+# through the second one finds nothing.
+threads: 2
+# Without this, moqx (v0.4.0-rc3 and rc4) refuses a joining FETCH that comes
+# with its SUBSCRIBE while it is still asking the other relay, and moq-playa
+# then takes no ad.
+use_relay_thread: true
+use_local_forwarders: true
+
+listeners:
+  public:
+    udp:
+      socket:
+        address: "@PUBLIC_BIND@"
+        port: @PUBLIC_PORT@
+    tls:
+      insecure: false
+      cert_file: @CERT_DIR@/cert.pem
+      key_file: @CERT_DIR@/key.pem
+    endpoint: "/moq-relay"
+    moqt_versions: [22, 18, 16]
+    # For each viewer; moqx.yaml has the one for all of them together.
+    quic: {max_bidi_streams: 64}
+
+service_defaults:
+  cache:
+    enabled: true
+    max_tracks: 100
+    max_groups_per_track: 32
+    max_cached_mb: 256
+  max_subscription_buffer_kb: 51200
+
+services:
+  viewers:
+    match:
+      - authority: {any: true}
+        path: {prefix: "/"}
+    upstream:
+      url: "moqt://127.0.0.1:@RELAY_PORT@/moq-relay"
+      # The other relay is on this machine, with a certificate it made itself.
+      tls: {insecure: true}
+    auth:
+      enabled: true
+      # moqx wants a key when auth is on. Nobody has this one, so no token
+      # is ever good and all that is left is the anonymous claim.
+      hmac_keys:
+        - {id: unused, secret: "@SECRET@"}
+      require_setup_token: false
+      max_tokens_per_message: 1
+      anonymous_claim:
+        - actions: [subscribe, fetch, track_status, subscribe_namespace]
+          namespace_match: {prefix: ["ads"]}
+
+admin:
+  port: @PUBLIC_ADMIN_PORT@
+  address: "127.0.0.1"
+  plaintext: true

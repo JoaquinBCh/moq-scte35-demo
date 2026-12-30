@@ -1,0 +1,12 @@
+# TLS for the page and its API. UDP 443 is the relay's: no HTTP/3 here.
+{
+	servers {
+		protocols h1 h2
+	}
+	{$CADDY_GLOBAL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy demo:5180
+}

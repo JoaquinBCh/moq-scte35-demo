@@ -6,6 +6,9 @@
 #                                                # the SSAI/SGAI servers
 #   scripts/demo.sh publishers                   # the two FFmpeg origins
 #
+# With PUBLIC_PORT set, viewers come in by a second relay on that port, which
+# lets them watch and not publish, and the page is the built one (see deploy/).
+#
 # With `servers` alone, publish to the relay with your own FFmpeg (see
 # README). A server whose input is missing or ends exits and is started again,
 # so it picks up the next publisher; an origin that ends (the TS lasts 10 min)
@@ -29,6 +32,11 @@ CMD[ssai-track]="env SOURCE=track $S/ssai.sh ads-live-track ads-live-ssai"
 CMD[sgai]="env SOURCE=track SGAI=ads/ads $S/ssai.sh ads-live-track ads-live-sgai"
 CMD[ads]="$S/ad-origin.sh"
 BASE=(relay web ads)
+if [[ -n "$PUBLIC_PORT" ]]; then
+	CMD[web]="$S/web.sh serve"
+	CMD[door]="$S/relay-public.sh"
+	BASE=(relay door web ads)
+fi
 SERVERS=(ssai-sei ssai-track sgai)
 ORIGINS=(sei track)
 case "$MODE" in
@@ -63,7 +71,7 @@ cleanup() {
 	done
 	exit 0
 }
-[[ -x "$MOQX_BIN" && -x "$TOOLS/ssai-server" && -s "$ASSETS/live-scte35.ts" ]] || {
+[[ -x "$MOQX_BIN" && -x "$TOOLS/ssai-server" && -s "$TS_INPUT" ]] || {
 	echo "run scripts/setup.sh first" >&2
 	exit 1
 }

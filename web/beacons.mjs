@@ -2,7 +2,7 @@
 // the URLs in the records are capabilities, random and short-lived, and each
 // player adds a pseudonym that this server gave it. One request here stands
 // for all those of the ad's vendors (vendors.mjs), once per viewer and event.
-// It also counts everything, for the counters page, and takes the reports of
+// It also counts everything, for the page's counters, and takes the reports of
 // the players that refused a record.
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 

@@ -1,0 +1,20 @@
+# The image takes the sources and the media, and builds the rest itself.
+*
+!CMakeLists.txt
+!common
+!libscte35
+!tools
+!scripts
+!config
+!web
+!deploy/start.sh
+!deps/moq5
+!deps/FFmpeg
+!deps/moq-playa
+!assets/live.mp4
+!assets/live-sei.mp4
+!assets/ad*.mp4
+**/.git
+**/node_modules
+**/__pycache__
+web/.vite

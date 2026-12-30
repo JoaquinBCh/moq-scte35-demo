@@ -5,7 +5,7 @@ listeners:
   main:
     udp:
       socket:
-        address: "::"
+        address: "@RELAY_BIND@"
         port: @RELAY_PORT@
     tls:
       insecure: false
@@ -13,6 +13,9 @@ listeners:
       key_file: @CERT_DIR@/key.pem
     endpoint: "/moq-relay"
     moqt_versions: [22, 18, 16]
+    # Every request holds a stream, and the public relay asks for all its
+    # viewers in one session: with the default, 16, three viewers are too many.
+    quic: {max_bidi_streams: 1024}
 
 service_defaults:
   cache:
@@ -31,5 +34,5 @@ services:
 
 admin:
   port: @RELAY_ADMIN_PORT@
-  address: "::1"
+  address: "127.0.0.1"
   plaintext: true
