@@ -1,0 +1,51 @@
+# deploy.sh puts this on the server, with DOMAIN in .env.
+name: moq-scte35-demo
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      # "email you@example.com" makes Caddy try a second authority if the
+      # first refuses.
+      CADDY_GLOBAL: ${CADDY_GLOBAL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+  demo:
+    <<: *service
+    image: moq-scte35-demo
+    init: true
+    ports:
+      - "${RELAY_UDP_PORT:-443}:4443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      RELAY_WT_URL: https://${DOMAIN:?}:${RELAY_UDP_PORT:-443}/moq-relay
+      PUBLIC_PORT: "4443"
+      PUBLIC_BIND: 0.0.0.0
+      # Publishers are all in this container. By address: localhost can be
+      # ::1 first.
+      RELAY_BIND: 127.0.0.1
+      RELAY_URL: moqt://127.0.0.1:4433/moq-relay
+      WEB_BIND: 0.0.0.0
+      TS_ROUNDS: ${TS_ROUNDS:-12}
+    volumes:
+      - caddy:/caddy:ro
+      - keys:/demo/build/keys
+      - media:/demo/media
+
+volumes:
+  caddy:
+  keys:
+  media:

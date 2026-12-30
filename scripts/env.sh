@@ -20,6 +20,10 @@ RELAY_PORT="${RELAY_PORT:-4433}"
 RELAY_ADMIN_PORT="${RELAY_ADMIN_PORT:-9669}"
 RELAY_URL="${RELAY_URL:-moqt://localhost:$RELAY_PORT/moq-relay}"
 RELAY_WT_URL="${RELAY_WT_URL:-https://$RELAY_HOST:$RELAY_PORT/moq-relay}"
+# The relay that viewers use when strangers can reach it (relay-public.sh);
+# empty: they use the one above.
+PUBLIC_PORT="${PUBLIC_PORT:-}"
+PUBLIC_ADMIN_PORT="${PUBLIC_ADMIN_PORT:-9670}"
 WEB_PORT="${WEB_PORT:-5180}"
 MONITOR_PORT="${MONITOR_PORT:-5040}"
 
@@ -32,6 +36,9 @@ CLICK_URL="${CLICK_URL:-https://example.com/}"
 
 SOURCE_URL="${SOURCE_URL:-https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_30fps_normal.mp4.zip}"
 SOURCE_MP4="${SOURCE_MP4:-$ASSETS/source/bbb_sunflower_1080p_30fps_normal.mp4}"
+
+# The broadcast feed of flows 2 and 3 (make-ts.sh).
+TS_INPUT="${TS_INPUT:-$ASSETS/live-scte35.ts}"
 
 # Breaks in the content (SEI and TS assets): FIRST s, then
 # every EVERY s, with these durations in turn.

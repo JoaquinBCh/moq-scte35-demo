@@ -26,7 +26,7 @@ ROUNDS="${TS_ROUNDS:-2}"
 LEAD_MS="${SCTE35_LEAD_MS:-5000}"
 SCTE35_PID=0x0102
 
-out="$ASSETS/live-scte35.ts"
+out="$TS_INPUT"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -77,5 +77,6 @@ echo ">> $(grep -c '<splice_insert' "$tmp/cues.xml") breaks, sent ${LEAD_MS} ms 
 		--files "$tmp/cues.xml" --wait-first-batch \
 		--start-delay "$LEAD_MS" --queue-size 200 \
 		--max-file-size 1000000 \
-	-O file "$out"
+	-O file "$out.part"
+mv "$out.part" "$out"
 echo ">> $out"

@@ -2,7 +2,7 @@
 # Build everything the demo needs and generate its media. Safe to run again:
 # each step is skipped when its output is already there.
 #
-#   scripts/setup.sh
+#   scripts/setup.sh [STEP...]     # all the steps, or only these (see the end)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 
@@ -170,20 +170,21 @@ media() {
 		rm -f "$SOURCE_MP4.zip"
 	fi
 	"$ROOT/scripts/make-assets.sh"
-	if [[ ! -s "$ASSETS/live-scte35.ts" ]]; then
+	if [[ ! -s "$TS_INPUT" ]]; then
 		"$ROOT/scripts/make-ts.sh"
 	fi
 }
 
-check_prereqs
-submodules
-picoquic_deps
-libmoq
-ffmpeg_moq
-tools
-moqx
-web
-"$ROOT/scripts/cert.sh"
-tsduck
-media
+cert() { "$ROOT/scripts/cert.sh"; }
+
+if (($#)); then
+	for s in "$@"; do
+		"$s"
+	done
+	exit
+fi
+for s in check_prereqs submodules picoquic_deps libmoq ffmpeg_moq tools moqx \
+	web cert tsduck media; do
+	"$s"
+done
 step "ready: scripts/demo.sh"

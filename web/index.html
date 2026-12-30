@@ -219,6 +219,26 @@
     .legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; margin-top: 6px; flex-wrap: wrap; }
     .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 
+    /* ---- counters ---- */
+    #counters { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow-x: auto; }
+    #counters h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+    #counters h2 button { float: right; padding: 2px 8px; font-size: 12px; }
+    #cnt-status { color: #ff7b72; text-transform: none; }
+    #cnt-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+    #counters .tile { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+    #counters :is(.name, .held) { color: var(--muted); font-size: 12px; }
+    #counters .hits { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    #counters .who { color: var(--in); font-size: 12px; }
+    #counters table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    #counters :is(th, td) { text-align: left; padding: 4px 10px; border-bottom: 1px solid #21262d; white-space: nowrap; }
+    #counters th { color: var(--muted); font-weight: normal; }
+    #counters .n { color: var(--muted); }
+    #counters .n.on { color: var(--in); font-variant-numeric: tabular-nums; }
+    #counters .server { color: var(--accent); font-size: 11px; }
+    #counters .url { font: 11px ui-monospace, monospace; color: var(--muted); max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
+    #counters .note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
+    #counters summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
+
     /* ---- console ---- */
     .console { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
     #console { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; font: 12px ui-monospace, monospace; }
@@ -318,7 +338,24 @@
         <span><i style="background:var(--in)"></i>received by the endpoint</span>
         <span>dashed: only if the viewer or the player does it</span>
       </div>
-      <p class="note">The records name a tracking host that does not exist, beacons.example: this page sends those requests to its own server, /api/beacons, which counts them (see <a href="counters.html" target="_blank">counters</a>) and calls no vendor.</p>
+      <p class="note">The records name a tracking host that does not exist, beacons.example: this page sends those requests to its own server, /api/beacons, which counts them (see <a href="#counters">all viewers</a>) and calls no vendor.</p>
+    </section>
+
+    <!-- the same, of everyone who watches this channel (web/src/counters.ts) -->
+    <section id="counters">
+      <h2>All viewers · what the endpoint received for this channel <span id="cnt-status"></span><button id="cnt-reset" hidden>count from zero</button></h2>
+      <div id="cnt-tiles"></div>
+      <p class="note">Other events: <span id="cnt-others"></span></p>
+      <table><thead><tr id="cnt-ads-head"></tr></thead><tbody id="cnt-ads"></tbody></table>
+      <p class="note">The table counts the viewers that reported each event, latest breaks first. Each request stands for those of the ad's vendors, which this demo counts and holds: it sends none. "Server" is what the ssai-server put on air, whoever is watching; in SGAI the server plays no ads, so there is none.</p>
+      <details>
+        <summary>Requests as they arrive</summary>
+        <table><thead><tr><th>time</th><th>event</th><th>ad</th><th>from</th><th>held</th><th>the first vendor request held</th></tr></thead><tbody id="cnt-recent"></tbody></table>
+      </details>
+      <details>
+        <summary>Records refused by players: <span id="cnt-reports-total"></span></summary>
+        <table><thead><tr><th>time</th><th>why</th><th>key</th><th>break (M)</th><th>viewer</th></tr></thead><tbody id="cnt-reports"></tbody></table>
+      </details>
     </section>
 
     <section class="catalogs" id="catalogs">
