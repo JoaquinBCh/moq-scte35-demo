@@ -6,6 +6,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import dgram from 'node:dgram';
+import { randomUUID } from 'node:crypto';
 import { beaconEndpoint } from './beacons.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -70,6 +71,8 @@ function refuse(res, status) {
 export function demoApi({ open = false } = {}) {
   const clients = new Set();
   const recent = [];
+  /** Another run does not know the pseudonyms of this one. */
+  const run = randomUUID();
   const send = (text) => {
     for (const res of clients) {
       if (res.writableLength > BACKLOG_MAX) res.destroy();
@@ -136,7 +139,7 @@ export function demoApi({ open = false } = {}) {
     '/api/config': (_req, res) => {
       let certHash = '';
       try { certHash = readFileSync(certHashFile, 'utf8').trim(); } catch { /* none */ }
-      json(res, { relayUrl, certHash, adSignaling: adSignaling(beacons) });
+      json(res, { run, relayUrl, certHash, adSignaling: adSignaling(beacons) });
     },
   };
 

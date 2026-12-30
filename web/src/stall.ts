@@ -1,7 +1,8 @@
 /**
- * Reload the page when the picture stops. The servers do not reconnect: when
- * one starts again (the broadcast TS ends, a key is replaced) its output
- * ends, and only a new page follows the next one.
+ * Start a player again when its picture stops. The servers do not reconnect:
+ * when one starts again (the broadcast TS ends, a key is replaced) its output
+ * ends, and only a new player follows the next one. The rest of the page, and
+ * the other player, go on.
  */
 
 const EVERY_MS = 1000;
@@ -9,11 +10,8 @@ const EVERY_MS = 1000;
 const STALLED_MS = 8000;
 /** The first frame can take this long: the servers may be starting. */
 const FIRST_FRAME_MS = 20_000;
-/** Reloads in a row that showed nothing: by then it is not a restart. */
-const FRUITLESS_MAX = 5;
-const STORE = 'fruitless-reloads';
 
-/** Says when to reload, given the time and the frame on screen. */
+/** Says when to start again, given the time and the frame on screen. */
 export class StallDetector {
   private frame: bigint | null = null;
   private since: number;
@@ -38,32 +36,25 @@ export class StallDetector {
     }
     return now - this.since >= (this.started ? STALLED_MS : FIRST_FRAME_MS);
   }
-
-  get playing(): boolean {
-    return this.started;
-  }
 }
 
-/** Watch @p frame, and reload once the picture stops and the server answers. */
-export function reloadOnStall(frame: () => bigint | null, log: (msg: string) => void): void {
-  const detector = new StallDetector(Date.now());
-  const fruitless = Number(sessionStorage.getItem(STORE) ?? 0);
-  if (fruitless >= FRUITLESS_MAX) log('the page stops reloading itself after this try');
-  let asking = false;
+/** Watch @p frame, and call @p restart each time the picture stops. */
+export function restartOnStall(
+  name: string, frame: () => bigint | null, restart: () => Promise<void>, log: (msg: string) => void,
+): void {
+  let detector = new StallDetector(Date.now()), restarting = false;
 
   const check = async (): Promise<void> => {
-    const stalled = detector.stalled(Date.now(), frame(), document.visibilityState === 'visible');
-    if (detector.playing) sessionStorage.removeItem(STORE);
-    if (!stalled || asking || (!detector.playing && fruitless >= FRUITLESS_MAX)) return;
-    asking = true;
+    if (restarting || !detector.stalled(Date.now(), frame(), document.visibilityState === 'visible')) return;
+    restarting = true;
+    log(`the ${name} picture stopped: starting its player again`);
     try {
-      // While the server is down a reload would leave no page to try again.
-      const r = await fetch('/api/config', { cache: 'no-store' });
-      if (!r.ok) return;
-      if (!detector.playing) sessionStorage.setItem(STORE, String(fruitless + 1));
-      location.reload();
-    } catch { /* not up yet */ } finally {
-      asking = false;
+      await restart();
+    } catch (err) {
+      log(`the ${name} player did not start: ${(err as Error).message}`);
+    } finally {
+      detector = new StallDetector(Date.now());
+      restarting = false;
     }
   };
   window.setInterval(() => void check(), EVERY_MS);

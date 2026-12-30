@@ -155,4 +155,17 @@ describe('insertion controller', () => {
     expect(x.fired.filter((e) => e === 'a/start')).toHaveLength(1);
     expect(x.fired.filter((e) => e.startsWith('c/'))).toContain('c/complete');
   });
+
+  it('keeps the ad on screen when the live player is started again', async () => {
+    const x = setup(), other = new FakePlayer();
+    await x.receive(signed(record(slot('a', 0, 10))));
+    await x.run(2100); x.ready('a');
+    await x.run(5000);
+    x.controller.replaceLive(other as never);
+    expect(x.controller.ad).toMatchObject({ name: 'a' });
+    await x.run(12_000);
+    expect(x.fired).toContain('a/complete');
+    expect(x.controller.ad).toBeNull();
+    expect(x.controller.screen).toBe(other);
+  });
 });

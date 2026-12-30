@@ -39,6 +39,17 @@
     button.primary { background: var(--cue); border-color: var(--cue); color: #fff; }
     main { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
 
+    /* ---- panels: each can be folded (web/src/panels.ts) ---- */
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+    .panel.bare { background: none; border: 0; padding: 0; }
+    .panel > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; color: var(--muted); }
+    .panel > summary::-webkit-details-marker { display: none; }
+    .panel > summary::before { content: '▸'; width: 10px; }
+    .panel[open] > summary::before { content: '▾'; }
+    .panel > summary:hover { color: var(--text); }
+    .panel > summary h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; margin: 0; }
+    .panel[open] > summary { margin-bottom: 8px; }
+
     /* ---- chain diagram ---- */
     .chain {
       display: grid; grid-template-columns: 1fr 70px 1fr 70px 1.4fr 70px 1fr 70px 1fr;
@@ -80,7 +91,7 @@
     @keyframes travel { from { left: 0; } to { left: calc(100% - 13px); } }
 
     /* ---- SGAI: the ads row ---- */
-    .chain.ads { margin-top: -4px; }
+    .chain { margin-top: 12px; }
     .chain.ads .node { min-height: 96px; }
     .chain .spacer { grid-column: span 4; }
     .chain.ads .up { grid-column: 5; display: flex; justify-content: center; }
@@ -128,8 +139,6 @@
     .stage .hud canvas { display: block; width: 280px; height: 18px; margin-top: 6px; background: #0a0c10; }
 
     /* ---- tracking ---- */
-    .tracking { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-    .tracking h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
     .tracking .note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
     .trk-head { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
     .trk-head code { font: 12px ui-monospace, monospace; }
@@ -154,7 +163,6 @@
 
     /* ---- catalogs ---- */
     .catalogs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .catalogs > h2 { grid-column: 1 / -1; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 -8px; }
     .catalog-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
     .cat-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 8px; }
     .cat-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
@@ -204,8 +212,6 @@
     .cat-note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
 
     /* ---- timeline ---- */
-    .timeline { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-    .timeline h2, .console h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
     .lane { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 8px; margin: 6px 0; }
     .lane .label { color: var(--muted); font-size: 12px; }
     .track { position: relative; height: 26px; background: #0d1117; border-radius: 4px; overflow: hidden; }
@@ -222,9 +228,8 @@
     .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 
     /* ---- counters ---- */
-    #counters { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; overflow-x: auto; }
-    #counters h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
-    #counters h2 button { float: right; padding: 2px 8px; font-size: 12px; }
+    #counters { overflow-x: auto; }
+    #cnt-reset { padding: 2px 8px; font-size: 12px; margin-bottom: 8px; }
     #cnt-status { color: #ff7b72; text-transform: none; }
     #cnt-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
     #counters .tile { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
@@ -239,10 +244,9 @@
     #counters .server { color: var(--accent); font-size: 11px; }
     #counters .url { font: 11px ui-monospace, monospace; color: var(--muted); max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
     #counters .note { color: var(--muted); font-size: 12px; margin: 8px 2px 0; }
-    #counters summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
+    #counters details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
 
     /* ---- console ---- */
-    .console { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
     #console { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; font: 12px ui-monospace, monospace; }
     #console li { padding: 3px 0; border-bottom: 1px solid #21262d; display: grid; grid-template-columns: 70px 90px 1fr; gap: 8px; }
     #console .t { color: var(--muted); }
@@ -261,6 +265,8 @@
     <a class="brand" href="https://www.qualabs.com/" target="_blank" rel="noopener"><img src="./qualabs.svg" alt="Qualabs"></a>
   </header>
   <main>
+    <details class="panel bare" id="panel-how" open>
+      <summary><h2>How it works</h2></summary>
     <section class="how">
       <p id="how"></p>
     </section>
@@ -315,8 +321,11 @@
         <div class="state-line" id="adplayer-state">idle</div>
       </div>
     </section>
+    </details>
 
-    <section class="players">
+    <details class="panel bare" id="panel-players" open>
+      <summary><h2>Players</h2></summary>
+    <div class="players">
       <div class="screen">
         <h2>Input <span class="tag" id="in-tag"></span><span class="state" id="in-state">idle</span><button class="snd" id="in-snd" aria-pressed="false">sound off</button></h2>
         <div class="stage"><div id="p-in"></div></div>
@@ -329,49 +338,11 @@
           <div class="ad-controls" id="ad-controls" hidden><button id="ad-pause">pause</button><button id="ad-skip">skip</button><button id="ad-expand">expand</button></div></div>
         <p class="note" id="out-note">What the viewer sees: during the break, the live groups are replaced by the ad's.</p>
       </div>
-    </section>
+    </div>
+    </details>
 
-    <!-- what the records ask to report, and what arrived -->
-    <section class="tracking" id="tracking">
-      <h2>Ad tracking · what this player requests, and what the endpoint receives</h2>
-      <div id="trk"></div>
-      <div class="legend">
-        <span><i style="background:var(--line)"></i>in the record</span>
-        <span><i style="background:var(--cue)"></i>requested by this player</span>
-        <span><i style="background:var(--in)"></i>received by the endpoint</span>
-        <span>dashed: only if the viewer or the player does it</span>
-      </div>
-      <p class="note">The records name a tracking host that does not exist, beacons.example: this page sends those requests to its own server, /api/beacons, which counts them (see <a href="#counters">all viewers</a>) and calls no vendor.</p>
-    </section>
-
-    <!-- the same, of everyone who watches this channel (web/src/counters.ts) -->
-    <section id="counters">
-      <h2>All viewers · what the endpoint received for this channel <span id="cnt-status"></span><button id="cnt-reset" hidden>count from zero</button></h2>
-      <div id="cnt-tiles"></div>
-      <p class="note">Other events: <span id="cnt-others"></span></p>
-      <table><thead><tr id="cnt-ads-head"></tr></thead><tbody id="cnt-ads"></tbody></table>
-      <p class="note">The table counts the viewers that reported each event, latest breaks first. Each request stands for those of the ad's vendors, which this demo counts and holds: it sends none. "Server" is what the ssai-server put on air, whoever is watching; in SGAI the server plays no ads, so there is none.</p>
-      <details>
-        <summary>Requests as they arrive</summary>
-        <table><thead><tr><th>time</th><th>event</th><th>ad</th><th>from</th><th>held</th><th>the first vendor request held</th></tr></thead><tbody id="cnt-recent"></tbody></table>
-      </details>
-      <details>
-        <summary>Records refused by players: <span id="cnt-reports-total"></span></summary>
-        <table><thead><tr><th>time</th><th>why</th><th>key</th><th>break (M)</th><th>viewer</th></tr></thead><tbody id="cnt-reports"></tbody></table>
-      </details>
-    </section>
-
-    <section class="catalogs" id="catalogs">
-      <h2>Catalogs · the MSF catalog track, as the players read it</h2>
-      <div id="cat-in"></div>
-      <div id="cat-out"></div>
-      <div id="cat-scte35"></div>
-      <div id="cat-record"></div>
-      <div id="cat-ad" hidden></div>
-    </section>
-
-    <section class="timeline">
-      <h2>Timeline · last 90 s</h2>
+    <details class="panel" id="panel-timeline" open>
+      <summary><h2>Timeline · last 90 s</h2></summary>
       <div class="lane"><span class="label" id="signal-label">SCTE-35 signal</span><div class="track" id="lane-cues"><div class="now"></div></div></div>
       <div class="lane"><span class="label" id="out-label">ssai-server output</span><div class="track" id="lane-out"><div class="now"></div></div></div>
       <div class="axis"><div></div><div><span>−90 s</span><span>−60 s</span><span>−30 s</span><span>now</span></div></div>
@@ -384,12 +355,54 @@
         <span><i style="background:var(--ad2)"></i>ad2</span>
         <span><i style="background:var(--ad3)"></i>ad3</span>
       </div>
-    </section>
+    </details>
 
-    <section class="console">
-      <h2 id="console-title">ssai-server log (outside MOQ) and this page's player</h2>
+    <!-- what the records ask to report, and what arrived -->
+    <details class="panel tracking" id="panel-tracking" open>
+      <summary><h2>Ad tracking · what this player requests, and what the endpoint receives</h2></summary>
+      <div id="trk"></div>
+      <div class="legend">
+        <span><i style="background:var(--line)"></i>in the record</span>
+        <span><i style="background:var(--cue)"></i>requested by this player</span>
+        <span><i style="background:var(--in)"></i>received by the endpoint</span>
+        <span>dashed: only if the viewer or the player does it</span>
+      </div>
+      <p class="note">The records name a tracking host that does not exist, beacons.example: this page sends those requests to its own server, /api/beacons, which counts them (see <a href="#counters">all viewers</a>) and calls no vendor.</p>
+    </details>
+
+    <!-- the same, of everyone who watches this channel (web/src/counters.ts) -->
+    <details class="panel" id="counters">
+      <summary><h2>All viewers · what the endpoint received for this channel</h2> <span id="cnt-status"></span></summary>
+      <button id="cnt-reset" hidden>count from zero</button>
+      <div id="cnt-tiles"></div>
+      <p class="note">Other events: <span id="cnt-others"></span></p>
+      <table><thead><tr id="cnt-ads-head"></tr></thead><tbody id="cnt-ads"></tbody></table>
+      <p class="note">The table counts the viewers that reported each event, latest breaks first. Each request stands for those of the ad's vendors, which this demo counts and holds: it sends none. "Server" is what the ssai-server put on air, whoever is watching; in SGAI the server plays no ads, so there is none.</p>
+      <details>
+        <summary>Requests as they arrive</summary>
+        <table><thead><tr><th>time</th><th>event</th><th>ad</th><th>from</th><th>held</th><th>the first vendor request held</th></tr></thead><tbody id="cnt-recent"></tbody></table>
+      </details>
+      <details>
+        <summary>Records refused by players: <span id="cnt-reports-total"></span></summary>
+        <table><thead><tr><th>time</th><th>why</th><th>key</th><th>break (M)</th><th>viewer</th></tr></thead><tbody id="cnt-reports"></tbody></table>
+      </details>
+    </details>
+
+    <details class="panel bare" id="panel-catalogs" open>
+      <summary><h2>Catalogs and records · as the players read them</h2></summary>
+      <div class="catalogs">
+      <div id="cat-in"></div>
+      <div id="cat-out"></div>
+      <div id="cat-scte35"></div>
+      <div id="cat-record"></div>
+      <div id="cat-ad" hidden></div>
+      </div>
+    </details>
+
+    <details class="panel" id="panel-log" open>
+      <summary><h2 id="console-title">ssai-server log (outside MOQ) and this page's player</h2></summary>
       <ul id="console"></ul>
-    </section>
+    </details>
   </main>
   <script type="module" src="./src/flow.ts"></script>
 </body>

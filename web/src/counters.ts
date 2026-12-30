@@ -99,11 +99,12 @@ function render(s: Stats): void {
 
 /** Show the counts of @p channel, and keep them up to date. */
 export function startCounters(channel: string): void {
+  const panel = document.getElementById('counters') as HTMLDetailsElement;
   /** Only the latest question's answer is shown. */
   let asked = 0;
 
   async function poll(): Promise<void> {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden' || !panel.open) return;
     const n = ++asked;
     try {
       const r = await fetch(`/api/stats?channel=${encodeURIComponent(channel)}`);

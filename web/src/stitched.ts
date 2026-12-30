@@ -60,14 +60,30 @@ export class StitchedAds {
   private lastMs: number | null = null;
   private onAir: { readonly brk: Break; readonly s: StitchedSlot } | null = null;
   private soundOn = false;
+  private player: Player;
 
   constructor(private readonly o: StitchedOptions) {
+    this.player = o.player;
     this.feed = new RecordFeed(o.player, {
       ...o,
       onPod: (pod, kid) => this.schedule(pod, kid),
       onObject: (held) => this.withdraw(held),
     });
-    o.player.on('error', ({ severity }) => { if (severity === 'fatal') this.act('error'); });
+    this.watchErrors();
+  }
+
+  /** Another player takes the place of one whose picture stopped. An ad that
+   *  was on goes on, less what was not shown. */
+  replaceLive(player: Player): void {
+    this.player = player;
+    this.feed.follow(player);
+    this.watchErrors();
+    if (this.soundOn) void player.unmute();
+  }
+
+  private watchErrors(): void {
+    const { player } = this;
+    player.on('error', ({ severity }) => { if (severity === 'fatal' && this.player === player) this.act('error'); });
   }
 
   /** Resolves when every record received so far has been dealt with. */
@@ -76,7 +92,7 @@ export class StitchedAds {
   }
 
   private schedule(pod: Pod, kid: string): void {
-    const now = frameTimeMs(this.o.player) ?? Date.now();
+    const now = frameTimeMs(this.player) ?? Date.now();
     const known = this.breaks.get(pod.m);
     if (known) {
       this.correct(known, pod);
@@ -132,7 +148,7 @@ export class StitchedAds {
   // ─── the break ───────────────────────────────────────────────────
 
   private tick(): void {
-    const now = frameTimeMs(this.o.player);
+    const now = frameTimeMs(this.player);
     // Before the first frame nothing is on screen, whatever the clock says.
     if (now !== null) {
       const jumped = this.lastMs !== null && Math.abs(now - this.lastMs) > JUMP_MS;
@@ -206,12 +222,12 @@ export class StitchedAds {
 
   /** What is on screen: here, always the stream. */
   get screen(): Player {
-    return this.o.player;
+    return this.player;
   }
 
   /** The next event to report, if the ads play on. */
   next(): NextEvent | null {
-    const now = frameTimeMs(this.o.player);
+    const now = frameTimeMs(this.player);
     let first: NextEvent | null = null;
     if (now === null) return null;
     for (const [m, brk] of this.breaks) {
@@ -225,7 +241,7 @@ export class StitchedAds {
   setSound(on: boolean): void {
     if (on !== this.soundOn) this.act(on ? 'unmute' : 'mute');
     this.soundOn = on;
-    if (on) void this.o.player.unmute(); else this.o.player.mute();
+    if (on) void this.player.unmute(); else this.player.mute();
   }
 
   /** A click on the ad: the page to open, if it has one. */

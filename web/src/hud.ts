@@ -16,7 +16,7 @@ const COLORS: Readonly<Record<Outcome['result'], string>> = {
 };
 
 export interface HudOptions {
-  readonly live: Player;
+  readonly live: () => Player;
   /** The player on screen, which in SGAI can be an ad's. */
   readonly screen: () => Player;
   readonly next: () => NextEvent | null;
@@ -64,7 +64,7 @@ export class Hud {
     if (us === null || us === undefined) return 'no frame yet';
     if (this.frame?.us !== us || this.frame.player !== player) this.frame = { player, us, since: now };
     const still = now - this.frame.since;
-    const at = frameTimeMs(this.o.live), lead = this.o.serverLeadMs();
+    const at = frameTimeMs(this.o.live()), lead = this.o.serverLeadMs();
     const behind = at === null || lead === null ? '' : ` · live ${Math.round(now + lead - at)} ms after the server`;
     return (still < FROZEN_MS ? '● moving' : `▲ STILL for ${(still / 1000).toFixed(1)} s`) + behind;
   }

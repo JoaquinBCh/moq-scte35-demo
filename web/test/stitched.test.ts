@@ -196,4 +196,33 @@ describe('stitched ads', () => {
     await x.run(12_000);
     expect(x.ads.click()).toBeNull();
   });
+
+  it('goes on with the break on another player, less what was not shown', async () => {
+    const x = setup();
+    await x.receive(signed(breakOf(stitched('a', 0, 10), stitched('b', 10, 10))));
+    await x.run(6000);
+    const other = new FakePlayer();
+    x.ads.replaceLive(other as never);
+    // 8 s without a picture: most of the first ad.
+    await vi.advanceTimersByTimeAsync(8000);
+    for (let t = 0; t < 12_000; t += 10) {
+      other.frameMs = x.player.frameMs = Date.now() - LATENCY_MS;
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(x.fired.filter((e) => e === 'a/start')).toHaveLength(1);
+    expect(x.fired).not.toContain('a/midpoint');
+    expect(x.fired).toContain('b/complete');
+    expect(x.ads.screen).toBe(other);
+  });
+
+  it('takes the records of the new player only', async () => {
+    const x = setup(), other = new FakePlayer();
+    x.ads.replaceLive(other as never);
+    await x.receive(signed(breakOf(stitched('a', 0, 10))));
+    expect(x.ads.next()).toBeNull();
+    other.emit('event_timeline', { eventType: AD_SIGNAL_EVENT_TYPE, records: [{ wire: signed(breakOf(stitched('a', 0, 10))) }] });
+    await vi.waitFor(async () => { await x.ads.settled(); });
+    other.frameMs = Date.now();
+    expect(x.ads.next()).toMatchObject({ type: 'podStart' });
+  });
 });

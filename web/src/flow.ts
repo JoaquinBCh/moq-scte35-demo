@@ -26,7 +26,8 @@ import type { NextEvent, Refusal } from './record-feed.js';
 import type { KeyProvision } from './record-sig.js';
 import { base64ToBytes, decodeSpliceInfo, describe } from './scte35.js';
 import { type AdEvent, type AdState, InsertionController } from './sgai.js';
-import { reloadOnStall } from './stall.js';
+import { rememberPanels } from './panels.js';
+import { restartOnStall } from './stall.js';
 import { StitchedAds } from './stitched.js';
 import { type BeaconProvision, BeaconSender } from './tracking.js';
 import { type Beacon, TrackingView } from './tracking-view.js';
@@ -36,11 +37,15 @@ const params = new URLSearchParams(location.search);
 const flow = flowById(params.get('v'));
 const sgai = flow.mode === 'sgai';
 const WINDOW_MS = 90_000;
+/** A player that stopped may not end cleanly: do not wait longer for it. */
+const RETIRE_MS = 3000;
 /** The ads of the SGAI flow, as the ad server publishes them. */
 const AD_PREFIX = 'ads/ads';
 
 /** /api/config: what the page is given outside MOQ. */
 interface Config {
+  /** Changes each time the server starts. */
+  readonly run: string;
   readonly relayUrl: string;
   readonly certHash: string;
   readonly adSignaling: {
@@ -384,8 +389,8 @@ function watchScte35Track(input: Player): void {
 
 // ─── ad creative signaling ─────────────────────────────────────────
 
-/** The last record, as the output player receives it. */
-function watchRecords(output: Player): void {
+/** A card with the last record, as an output player receives it. */
+function recordCard(): (output: Player) => void {
   const card = new CatalogView($('cat-record'), 'Ad creative signaling record', `${flow.output} · ad-creative`,
     'The last record on the ad-creative track (draft-riedl-moq-ad-creative-signaling): when the break starts on ' +
     'the live clock (M, ms), its ads with their slots (seconds), ' + (sgai ? 'where each one is (media), ' : '') +
@@ -393,7 +398,7 @@ function watchRecords(output: Player): void {
     'records in force.');
   card.countLabel = 'objects';
   card.waiting('waiting for the next break…');
-  engineOf(output)?.on('event_timeline', (e) => {
+  return (output) => engineOf(output)?.on('event_timeline', (e) => {
     if (e.eventType !== AD_SIGNAL_EVENT_TYPE) return;
     const last = e.records.at(-1);
     if (last) card.update(JSON.stringify([last.wire]));
@@ -402,7 +407,7 @@ function watchRecords(output: Player): void {
 
 /** What both controllers need: the channel's keys, how requests leave, and
  *  the page's views of what they do. */
-function signaling(cfg: Config, tracking: TrackingView, output: Player) {
+function signaling(cfg: Config, tracking: TrackingView, output: () => Player) {
   const { keys, beacons, reports } = cfg.adSignaling;
   const none: KeyProvision = { keys: [] };
   const log = (msg: string): void => consoleLine(
@@ -415,7 +420,7 @@ function signaling(cfg: Config, tracking: TrackingView, output: Player) {
   if (observe) consoleLine('player', 'observing only: no tracking request leaves this page', '');
   let ads: AdController | null = null;
   const hud = new Hud($('hud'), {
-    live: output, screen: () => ads?.screen ?? output, next: () => ads?.next() ?? null,
+    live: output, screen: () => ads?.screen ?? output(), next: () => ads?.next() ?? null,
     reports: () => reporter.count, serverLeadMs: () => serverLeadMs,
   });
   $('hud-btn').addEventListener('click', () => $('hud-btn').setAttribute('aria-pressed', String(hud.toggle())));
@@ -499,6 +504,8 @@ interface AdController {
   setSound(on: boolean): void;
   setExpanded(on: boolean): void;
   click(): string | null;
+  /** The live player was started again: this is the new one. */
+  replaceLive(player: Player): void;
   /** Only for ads that can be paused or skipped: not in a stitched stream. */
   togglePause?(): void;
   skip?(): void;
@@ -591,7 +598,27 @@ function soundButtons(setIn: (on: boolean) => void, setOut: (on: boolean) => voi
   buttons.out.addEventListener('click', () => pick('out'));
 }
 
+/** Is the server there, and the one this page came from? If it started again
+ *  the page is of no use to it, and has to be loaded again. */
+async function sameServer(cfg: Config): Promise<boolean> {
+  const r = await fetch('/api/config', { cache: 'no-store' });
+  if (!r.ok) return false;
+  const same = ((await r.json()) as Config).run === cfg.run;
+  if (!same) location.reload();
+  return same;
+}
+
+/** Let go of a player, and of what it left in @p host. */
+async function retire(player: Player, host: HTMLElement): Promise<void> {
+  await Promise.race([
+    player.destroy().catch(() => { /* it was broken already */ }),
+    new Promise((r) => window.setTimeout(r, RETIRE_MS)),
+  ]);
+  host.replaceChildren();
+}
+
 async function main(): Promise<void> {
+  rememberPanels();
   renderChrome();
   setMode('live');
   startCounters(flow.output);
@@ -604,24 +631,36 @@ async function main(): Promise<void> {
     autoplay,
     muted: true,
   });
-  const input = open($('p-in'), { relayUrl: cfg.relayUrl, namespace: flow.input });
-  const output = open($('p-out'), { relayUrl: cfg.relayUrl, namespace: flow.output });
-  sizeCanvas($('p-in'));
-  sizeCanvas($('p-out'));
-  watchCatalog(input, catIn);
-  watchCatalog(output, catOut);
-  if (onTrack) watchScte35Track(input);
-  input.on('statechange', ({ state }) => { $('in-state').textContent = state; });
-  output.on('statechange', ({ state }) => { $('out-state').textContent = state; });
-  watchRecords(output);
+  const watchRecords = recordCard();
+  const openInput = (): Player => {
+    const p = open($('p-in'), { relayUrl: cfg.relayUrl, namespace: flow.input });
+    sizeCanvas($('p-in'));
+    watchCatalog(p, catIn);
+    if (onTrack) watchScte35Track(p);
+    p.on('statechange', ({ state }) => { $('in-state').textContent = state; });
+    return p;
+  };
+  const openOutput = (): Player => {
+    const p = open($('p-out'), { relayUrl: cfg.relayUrl, namespace: flow.output });
+    sizeCanvas($('p-out'));
+    watchCatalog(p, catOut);
+    p.on('statechange', ({ state }) => { $('out-state').textContent = state; });
+    watchRecords(p);
+    return p;
+  };
+  let input = openInput(), output = openOutput(), inputSound = false;
   const tracking = new TrackingView($('trk'), cfg.adSignaling.beacons.clientId.split('.')[0]!);
-  const { attach, options } = signaling(cfg, tracking, output);
+  const { attach, options } = signaling(cfg, tracking, () => output);
   const ads: AdController = sgai
     ? startSgai(output, cfg, options, open)
     : new StitchedAds({ ...options, player: output });
   attach(ads);
   adControls(ads);
-  soundButtons((on) => { if (on) void input.unmute(); else input.mute(); }, (on) => ads.setSound(on));
+  const setInputSound = (on: boolean): void => {
+    inputSound = on;
+    if (on) void input.unmute(); else input.mute();
+  };
+  soundButtons(setInputSound, (on) => ads.setSound(on));
 
   const es = new EventSource('/api/monitor');
   es.onmessage = (ev) => {
@@ -630,7 +669,22 @@ async function main(): Promise<void> {
   es.addEventListener('beacon', (ev) => tracking.arrived(JSON.parse(ev.data as string) as Beacon));
   window.setInterval(() => { renderTimeline(); renderSsaiBig(); }, 200);
 
-  reloadOnStall(() => output.videoPresentation?.frameTimestampUs ?? null, (msg) => consoleLine('error', msg, ''));
+  const frameOf = (p: Player): bigint | null => p.videoPresentation?.frameTimestampUs ?? null;
+  const log = (msg: string): void => consoleLine('error', msg, '');
+  restartOnStall('input', () => frameOf(input), async () => {
+    if (!await sameServer(cfg)) return;
+    await retire(input, $('p-in'));
+    input = openInput();
+    if (inputSound) setInputSound(true);
+    await input.load();
+  }, log);
+  restartOnStall('output', () => frameOf(output), async () => {
+    if (!await sameServer(cfg)) return;
+    await retire(output, $('p-out'));
+    output = openOutput();
+    ads.replaceLive(output);
+    await output.load();
+  }, log);
   await Promise.all([input.load(), output.load()]);
 }
 

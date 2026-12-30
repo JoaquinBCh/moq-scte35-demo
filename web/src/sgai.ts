@@ -124,11 +124,21 @@ export class InsertionController {
   private soundOn = false;
   private ticker: number | null = null;
   private readonly feed: RecordFeed;
+  private live: Player;
 
   constructor(private readonly o: ControllerOptions) {
+    this.live = o.live;
     this.feed = new RecordFeed(o.live, {
       ...o, onPod: (pod, kid) => this.schedule(pod, kid),
     });
+  }
+
+  /** Another live player takes the place of one whose picture stopped. The
+   *  ad on screen has a player of its own, and does not notice. */
+  replaceLive(player: Player): void {
+    this.live = player;
+    this.feed.follow(player);
+    this.applySound();
   }
 
   /** Resolves when every record received so far has been dealt with. */
@@ -197,7 +207,7 @@ export class InsertionController {
 
   /** The media clock: the live frame on screen, or the wall clock. */
   private clock(): number {
-    return frameTimeMs(this.o.live) ?? Date.now();
+    return frameTimeMs(this.live) ?? Date.now();
   }
 
   /** Where a break is, from its start. It stands still while paused. */
@@ -412,7 +422,7 @@ export class InsertionController {
 
   /** The player on screen: the ad's, or the live one. */
   get screen(): Player {
-    return this.onAir?.player ?? this.o.live;
+    return this.onAir?.player ?? this.live;
   }
 
   /** The next event to report, if the ads play on. */
@@ -487,12 +497,12 @@ export class InsertionController {
     for (const brk of this.breaks.values())
       for (const s of brk.slots) if (s.player && s.player !== ad) s.player.mute();
     if (ad) {
-      this.o.live.mute();
+      this.live.mute();
       if (this.soundOn) void ad.unmute(); else ad.mute();
     } else if (this.soundOn) {
-      void this.o.live.unmute();
+      void this.live.unmute();
     } else {
-      this.o.live.mute();
+      this.live.mute();
     }
   }
 }

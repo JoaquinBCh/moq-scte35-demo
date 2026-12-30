@@ -56,20 +56,28 @@ export class RecordFeed {
   private trackTimer: number | null = null;
   /** One at a time: a correction must not overtake the record it corrects. */
   private queue: Promise<void> = Promise.resolve();
+  private player: Player | null = null;
 
   constructor(player: Player, private readonly o: FeedOptions) {
     this.keys = o.keys;
+    this.follow(player);
+  }
+
+  /** Take the records from @p player from now on: it replaces the one before.
+   *  What was already looked at stays so. */
+  follow(player: Player): void {
+    this.player = player;
     const engine = (player as unknown as { engine?: TimelineSource }).engine;
     if (!engine) {
-      o.log('this player does not expose its event timelines');
+      this.o.log('this player does not expose its event timelines');
       return;
     }
     engine.on('event_timeline', (e) => {
-      if (e.eventType !== AD_SIGNAL_EVENT_TYPE) return;
+      if (e.eventType !== AD_SIGNAL_EVENT_TYPE || this.player !== player) return;
       const records = e.records.map((r) => r.wire as Record<string, unknown>);
       this.queue = this.queue.then(() => this.object(records));
     });
-    engine.on('catalog_raw', (e) => this.catalog(e.text));
+    engine.on('catalog_raw', (e) => { if (this.player === player) this.catalog(e.text); });
   }
 
   /** With no track the ads still show and nobody reports them, which looks

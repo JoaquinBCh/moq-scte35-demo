@@ -26,11 +26,13 @@ listeners:
     quic: {max_bidi_streams: 64}
 
 service_defaults:
+  # The other relay has everything, on this same machine. With a cache here too,
+  # a FETCH from the middle of an ad (a viewer who paused it and goes on) also
+  # asks for what follows its end, and the refusal of that ends all of it.
   cache:
-    enabled: true
-    max_tracks: 100
+    enabled: false
+    max_tracks: 100           # moqx wants these two anyway
     max_groups_per_track: 32
-    max_cached_mb: 256
   max_subscription_buffer_kb: 51200
 
 services:
@@ -51,7 +53,9 @@ services:
       require_setup_token: false
       max_tokens_per_message: 1
       anonymous_claim:
-        - actions: [subscribe, fetch, track_status, subscribe_namespace]
+        # request_update is a viewer's pause, and how a player asks again for
+        # a track that went quiet; refused, moqx also drops the subscription.
+        - actions: [subscribe, request_update, fetch, track_status, subscribe_namespace]
           namespace_match: {prefix: ["ads"]}
 
 admin:

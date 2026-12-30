@@ -125,7 +125,8 @@ defines it: a splice point (`M`, ms on the video's timeline) and a SVTA 2053
 
 ## Watching the tracking
 
-- **All viewers**, below the player's own tracking: what the endpoint got for
+- **All viewers**, below the player's own tracking (folded until you open it, and
+  the page remembers which sections you fold): what the endpoint got for
   the tab's channel from every viewer and from the server, by event, break and
   ad, with the vendor requests held and the records that players refused.
 - **HUD**, the button over the output (or `&hud=1`): whether the picture moves,
@@ -138,8 +139,8 @@ defines it: a splice point (`M`, ms on the video's timeline) and a SVTA 2053
   at least one break, and exits with 1 if any is bad: run it from cron to keep
   an eye on a channel.
 - `scripts/sign-key.sh --rotate ads-live-ssai` makes a new key. The server
-  signs with it from its next start, which cuts its output; the page reloads
-  itself.
+  signs with it from its next start, which cuts its output; the player
+  starts again by itself.
 
 ## What is in here
 
@@ -283,11 +284,11 @@ real certificate and a link for anyone to watch: see
   4 records written at once on an event track with no subscriber, the session
   closed 3 times in 4. Reproduced on a moqx snapshot before v0.4.0-rc3; the
   code is the same in moqx main at `0e366e19`. `demo.sh` starts whatever
-  stops again, and the page reloads itself.
+  stops again, and the page starts that player again.
 - **The TS of tabs 2 and 3 lasts 10 minutes.** It is one file instead of a
   loop because a looped TS restarts the PTS the cues refer to. When it ends,
   `demo.sh` starts it again, the servers pick it up, and those two tabs stop for
-  some 10 seconds: the page reloads itself when the picture stops for 8. For a longer one, `TS_ROUNDS=12
+  some 10 seconds: the page starts a player again when its picture stops for 8. For a longer one, `TS_ROUNDS=12
   scripts/make-ts.sh` makes an hour (5 minutes a round).
 - **The servers do not reconnect.** They exit when their input is missing or
   ends, or when the relay goes away, and `demo.sh` starts them again.

@@ -85,4 +85,4 @@ Then https://localhost:8543, and accept Caddy's certificate.
 - **No Vite.** `web/serve.mjs` serves the built page. It does not let anyone
   zero the counters, and keeps viewers' browsers out of them.
 - **An hour of feed.** The TS of tabs 2 and 3 is made on the server, the first
-  time it starts. When it ends the page reloads itself.
+  time it starts. When it ends the players start again by themselves.
