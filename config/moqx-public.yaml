@@ -22,6 +22,8 @@ listeners:
       key_file: @CERT_DIR@/key.pem
     endpoint: "/moq-relay"
     moqt_versions: [22, 18, 16]
+    # For each viewer; moqx.yaml has the one for all of them together.
+    quic: {max_bidi_streams: 64}
 
 service_defaults:
   cache:

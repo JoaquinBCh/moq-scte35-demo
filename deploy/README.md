@@ -12,6 +12,19 @@ watch; nobody outside the machine can publish.
 
 ## On AWS Lightsail
 
+With the [AWS CLI](https://aws.amazon.com/cli/) and a role that can use
+Lightsail, one command creates the machine, deploys and prints the link, and
+another deletes it all:
+
+```bash
+export AWS_PROFILE=...                  # aws sso login --use-device-code
+deploy/lightsail.sh up
+deploy/lightsail.sh down
+```
+
+It lets ssh in only from the address you run it from: run `up` again if that
+changes. Without the CLI, by hand:
+
 1. **Create the instance** at https://lightsail.aws.amazon.com: Linux/Unix, OS
    only, **Ubuntu 24.04 LTS**, dual-stack (public IPv4), the plan with **2 GB**
    of memory. Pick the region closest to who will watch.
